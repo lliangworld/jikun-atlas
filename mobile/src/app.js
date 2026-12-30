@@ -4,6 +4,9 @@
   const catalog = window.MapEntityCatalog || {};
   const groupsApi = window.MapEntityGroups;
   const shieldsApi = window.MapEntityShields || null;
+  const sourcesApi = window.MapEntitySources || null;
+  const customNamesApi = window.MapCustomNames || null;
+  const toadstoolApi = window.MapToadstoolState || null;
   const storeLogic = window.MapStoreLogic;
   const nativeBridge = window.FullmapAndroid || null;
   const n = value => Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -115,7 +118,7 @@
     read: { eyebrow: '读取 · 导入', title: '把当前世界放进手机', art: helpArtRead(), copy: '<p>进入游戏目标世界后回到应用，点「一键读取当前地图」；也可以点「导入存档」选择桌面版导出的 JSON / PNG。</p><ul><li>读取需要 Root；MuMu 安卓 15 请先在 KernelSU 中授权本应用。</li><li>读取时不要退出游戏或切换世界。</li></ul>' },
     order: { eyebrow: '我的地图 · 编辑', title: '像歌单一样整理存档', art: helpArtOrder(), copy: '<p>点「编辑」后，拖动每行左侧的 <strong>⋮⋮</strong> 手柄就能调整顺序。</p><ul><li>顺序保存在本机，也支持用方向键移动。</li><li>编辑状态可重命名、导出 JSON 或删除本机副本。</li></ul>' },
     map: { eyebrow: '地图操作', title: '移动、缩放与点选', art: helpArtMap(), copy: '<p>单指拖动地图，双指捏合缩放；右下角的 <strong>＋ / − / 适应</strong> 也能缩放和回到全图。</p><ul><li>点标记或空地查看名称与坐标，可复制坐标。</li><li>上方页签切换主世界 / 地下；「ⓘ 存档信息」查看难度等详情。</li></ul>' },
-    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「来源」区分本次实采与缓存位置；下方结果可点击定位。</li></ul>' },
+    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「已加载场景」仅覆盖角色附近当前已加载的对象；「全局缓存」含远处物件、刷新点与预置位置，不代表当前存在或存活。</li><li>毒菌蟾蜍的刷新坑会区分「毒菌蟾蜍」「蟾蜍空坑」「蟾蜍坑（状态未知）」；仅推断为已刷新的坑默认勾选，其余可在「特殊地标」中开启。</li><li>点类型右侧「命名」（多内部变体请在详情里命名）或物件详情里的「自定义名称」可为大多数物件改名；蟾蜍坑状态不参与自定义命名。名称只保存在本机，清空并保存即恢复默认。</li><li>来源按钮显示各自记录数；下方结果可点击定位。</li></ul>' },
     export: { eyebrow: '图层 · 导出', title: '导出一张带信息的地图 PNG', art: helpArtExport(), copy: '<p>在「图层」里开关地形纹理、物件名称、地形名、道路和网格，再点「导出当前图层 PNG」。</p><ul><li>PNG 带存档信息、元素盾、中文图例，并内嵌完整存档 JSON，可再次导入。</li><li>导出当前图层的完整地图，不受当前缩放影响。</li></ul>' },
   };
 
@@ -141,6 +144,7 @@
     archives: [], archive: null, archiveQuery: '', map: null, layerMeta: null,
     libraryEditing: false, archiveOrder: (() => { const value = readStored(ARCHIVE_ORDER_KEY, []); return Array.isArray(value) ? value.filter(id => typeof id === 'string').slice(0, 1000) : []; })(),
     types: [], selected: new Set(), prefs: sanitizePrefs(readStored(PREF_KEY, null)),
+    customNames: (() => { try { return customNamesApi?.load?.(localStorage) || {}; } catch { return {}; } })(),
     query: '', source: 'all', point: null, request: 0,
     typesLimit: 80, resultsLimit: 60, searchTimer: 0,
     art: null, terrain: null, images: new Map(), groundCache: new Map(), regions: [],
@@ -198,17 +202,25 @@
   }
 
   /* ---------- Entity catalog and map preparation ---------- */
-  const keyFor = entity => String(entity.prefab || entity.iconName || entity.type || 'unknown');
-  function labelFor(entity) {
+  const keyFor = entity => typeof entity === 'string' ? entity : String(entity?.prefab || entity?.iconName || entity?.type || 'unknown');
+  function officialLabelFor(entity) {
     const value = catalog.labelFor?.(entity);
     if (value && /[\u3400-\u9fff]/.test(value)) return value;
     const old = entity?.label || entity?.name;
     return old && /[\u3400-\u9fff]/.test(old) && !/[a-zA-Z_]/.test(old) ? old : '未识别物件';
   }
+  function labelFor(entity) {
+    return customNamesApi?.labelFor?.(state.customNames, keyFor(entity)) || (toadstoolApi?.is?.(entity) ? toadstoolApi.labelFor(entity) : '') || officialLabelFor(entity);
+  }
   function descriptor(entity) {
     const key = typeof entity === 'string' ? entity : keyFor(entity);
     const result = { ...(catalog.get?.(key) || { prefab: key, label: typeof entity === 'string' ? '未识别物件' : labelFor(entity), category: 'other', defaultSelected: DEFAULT_PREFAB.has(key), iconName: key }) };
     if (typeof entity === 'object' && entity) {
+      if (toadstoolApi?.is?.(entity)) {
+        result.label = customNamesApi?.labelFor?.(state.customNames, keyFor(entity)) || toadstoolApi.labelFor(entity);
+        result.iconName = toadstoolApi.iconNameFor(entity);
+        result.defaultSelected = toadstoolApi.defaultSelectedFor(entity);
+      }
       if (entity.isBoss || entity.nativeKind === 'boss') { result.category = 'boss'; result.defaultSelected = true; }
       else if (entity.isCreature || entity.nativeKind === 'creature') { if (!/boss/.test(result.category)) result.category = 'creature'; }
     }
@@ -218,9 +230,11 @@
     const names = { marble: '可疑大理石', 'marble-base': '大理石基座', base: '大理石基座', boss: '首领', 'boss-spawn': '首领刷新点', creature: '生物', spawn: '生物刷新点', resource: '常见物资', teleport: '传送与洞穴', landmark: '特殊地标', other: '其他物件', unknown: '其他物件' };
     return names[value] || (/[\u3400-\u9fff]/.test(value || '') ? value : '其他物件');
   }
-  const observation = entity => entity.observationType || (entity.source === 'loaded-scene-object' ? 'current-scan' : 'cached-layout');
+  const observation = entity => sourcesApi?.observation?.(entity) || (entity?.observationType === 'current-scan' || entity?.source === 'loaded-scene-object' ? 'current-scan' : 'cached-layout');
   const isSpawn = entity => /boss-spawn|刷新点|生成点/.test(descriptor(entity).category || '') || /_spawner$/.test(keyFor(entity));
-  const originLabel = entity => isSpawn(entity) ? '刷新点' : observation(entity) === 'current-scan' ? '本次实采' : '缓存位置';
+  const sourceLabel = entity => sourcesApi?.label?.(observation(entity)) || (observation(entity) === 'current-scan' ? '已加载场景（角色附近）' : '全局缓存位置');
+  const sourceLabelFor = value => sourcesApi?.label?.(value) || (value === 'current-scan' ? '已加载场景（角色附近）' : value === 'cached-layout' ? '全局缓存位置' : '全部来源');
+  const originLabel = entity => isSpawn(entity) ? '刷新点' : sourceLabel(entity);
   const originTime = entity => entity.observedAt || entity.cachedAt || state.map?.entityScope?.capturedAt || state.map?.capturedAt;
   function rank(entity) {
     if (entity._priority !== undefined) return entity._priority;
@@ -280,6 +294,7 @@
       entity.id = entity.id || 'marker-' + i;
       entity._descriptor = description;
       entity._label = labelFor(entity);
+      delete entity._labelWidth;
       if (entity._label === '未识别物件' && description.category === 'boss') entity._label = '未识别首领';
       else if (entity._label === '未识别物件' && description.category === 'creature') entity._label = '未识别生物';
       const shield = shieldsApi?.infoFor?.(entity.prefab || description.prefab);
@@ -293,6 +308,9 @@
       type.categoryId = type.category;
       type.categoryLabel = categoryName(type.category);
       type.category = type.categoryLabel;
+      type.hasCustom = type.prefabs.some(p => !!customNamesApi?.labelFor?.(state.customNames, p));
+      type.editablePrefab = type.prefabs.length === 1 && type.prefabs[0] !== 'toadstool_cap' ? type.prefabs[0] : null;
+      type.searchText = [type.searchText, ...type.prefabs.map(p => officialLabelFor(p))].join(' ').toLocaleLowerCase();
       for (const entity of type.entities) {
         entity._key = type.key;
         entity._search = [entity._label, entity._category, ...type.prefabs].join(' ').toLocaleLowerCase();
@@ -683,12 +701,12 @@
     if (restoreFocus) trigger?.focus?.({ preventScroll: true });
     return true;
   }
-  function showModal({ title, text = '', input = false, value = '', confirmLabel = '确定', validate = null }) {
+  function showModal({ title, text = '', input = false, value = '', placeholder = '', maxLength = 64, confirmLabel = '确定', validate = null }) {
     return new Promise(resolve => {
       const modal = $('modal'), form = $('modal-form'), field = $('modal-field'), inputEl = $('modal-input'), errorEl = $('modal-error');
       $('modal-title').textContent = title;
       $('modal-text').textContent = text; $('modal-text').hidden = !text;
-      field.hidden = !input; inputEl.value = value; errorEl.hidden = true;
+      field.hidden = !input; inputEl.value = value; inputEl.placeholder = placeholder; inputEl.maxLength = maxLength; errorEl.hidden = true;
       $('modal-confirm').textContent = confirmLabel;
       let finished = false;
       const finish = result => {
@@ -1095,17 +1113,63 @@
   function renderSourceFilter() {
     const box = $('source-filter');
     box.replaceChildren();
-    for (const [key, label] of [['all', '全部来源'], ['current-scan', '本次实采'], ['cached-layout', '缓存位置']]) {
-      const button = node('button', '', label);
+    const counts = sourcesApi?.counts?.(state.map?.entities || []) || { all: 0, 'current-scan': 0, 'cached-layout': 0 };
+    for (const [key, fallback] of [['all', '全部来源'], ['current-scan', '已加载场景'], ['cached-layout', '全局缓存']]) {
+      const button = node('button', '');
       button.type = 'button';
+      button.dataset.source = key;
       button.classList.toggle('active', state.source === key);
       button.setAttribute('aria-pressed', String(state.source === key));
+      const shortLabel = sourcesApi?.shortLabel?.(key) || fallback;
+      button.setAttribute('aria-label', `${shortLabel}：${num(counts[key])} 项`);
+      button.title = key === 'current-scan' ? '只包含角色附近当前已加载的对象' : key === 'cached-layout' ? '包含远处物件、刷新点与预置位置，不代表当前存在或存活' : '当前图层的全部来源记录';
+      button.append(document.createTextNode(shortLabel), node('span', 'source-count', num(counts[key])));
       button.addEventListener('click', () => {
         state.source = key; state.resultsLimit = 60;
         renderSourceFilter(); renderResults(); scheduleRender(); scheduleMiniRender();
       });
       box.append(button);
     }
+    const note = $('source-note');
+    if (note) note.textContent = state.map
+      ? `已加载场景仅覆盖角色附近当前已加载的对象（${num(counts['current-scan'])} 项）；全局缓存包含远处物件、刷新点与预置位置（${num(counts['cached-layout'])} 项），不代表当前存在或存活。`
+      : '打开地图后可区分角色附近的已加载场景与全局缓存。';
+  }
+  function applyEntityCustomName(prefab, rawName) {
+    if (!customNamesApi) return { ok: false, error: '自定义名称模块尚未加载，请刷新页面后重试。' };
+    const key = keyFor(prefab), official = officialLabelFor(key), clean = customNamesApi.cleanName(rawName);
+    const next = clean && clean !== official ? customNamesApi.set(state.customNames, key, clean) : customNamesApi.remove(state.customNames, key);
+    if (!customNamesApi.save(localStorage, next)) return { ok: false, error: '当前浏览器未允许保存本地数据，名称未修改。' };
+    const selectedBefore = new Set();
+    for (const type of state.types) if (state.selected.has(type.key)) for (const p of type.prefabs) selectedBefore.add(p);
+    state.customNames = next;
+    prepareEntities();
+    const renamed = state.types.find(type => type.prefabs.includes(key));
+    if (renamed) { groupsApi.setEnabled(state.prefs, renamed, renamed.prefabs.some(p => selectedBefore.has(p))); applyPrefs(); }
+    updateFilters();
+    if (state.point?.entity) renderPointChip();
+    if (activeSheet === 'sheet-point') {
+      if (state.point?.entity) renderPointSheet();
+      else closeSheet();
+    }
+    const applied = customNamesApi.labelFor(state.customNames, key);
+    return { ok: true, reset: !applied, label: applied || official };
+  }
+  async function openEntityNameDialog(prefab) {
+    const key = keyFor(prefab);
+    if (!key || !customNamesApi || !state.map) { toast('打开地图后才能命名物件。'); return; }
+    const current = customNamesApi.labelFor(state.customNames, key), official = officialLabelFor(key);
+    const type = state.types.find(item => item.prefabs.includes(key));
+    const value = await showModal({
+      title: current ? '编辑自定义名称' : '自定义名称',
+      text: `将替换「${current || type?.label || official}」在筛选、地图标签、结果与 PNG 中的显示名；仅保存在当前设备，不会修改游戏或存档。留空并保存可恢复默认名称（${official}）。内部标识：${key}。`,
+      input: true, value: current, placeholder: official, maxLength: customNamesApi.MAX_NAME_LENGTH, confirmLabel: '保存名称',
+      validate: name => customNamesApi.validateName(name),
+    });
+    if (value === null) return;
+    const result = applyEntityCustomName(key, value);
+    if (!result.ok) { toast(result.error); return; }
+    toast(result.reset ? '已恢复默认名称' : `已保存自定义名称「${result.label}」`);
   }
   function renderFilters() {
     const chips = $('category-chips'), list = $('entity-filters');
@@ -1135,11 +1199,22 @@
       const row = node('label', 'filter-row');
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox'; checkbox.checked = state.selected.has(type.key);
+      checkbox.dataset.entityType = type.prefabs[0]; checkbox.dataset.groupKey = type.key;
       checkbox.addEventListener('change', () => { groupsApi.setEnabled(state.prefs, type, checkbox.checked); updateFilters(); });
       row.append(checkbox);
       const image = iconElement(iconUrl(type.iconName));
       if (image) row.append(image);
-      row.append(node('span', 'filter-name', type.label), node('span', 'filter-count', `${num(type.count)}${type.current ? ' · 实采 ' + num(type.current) : ''}`));
+      row.append(node('span', 'filter-name', type.label));
+      if (type.hasCustom) row.append(node('span', 'custom-name-tag', '自定义'));
+      row.append(node('span', 'filter-count', `${num(type.count)}${type.current ? ' · 已加载 ' + num(type.current) : ''}`));
+      if (type.editablePrefab) {
+        const edit = node('button', 'name-edit', '命名');
+        edit.type = 'button';
+        edit.title = `自定义名称：${type.label}`;
+        edit.setAttribute('aria-label', `自定义名称：${type.label}`);
+        edit.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openEntityNameDialog(type.editablePrefab); });
+        row.append(edit);
+      }
       list.append(row);
     }
     if (!filtered.length) list.append(node('p', 'section-empty', state.map ? '没有匹配的物件类型。' : '打开地图后可选择物件类型。'));
@@ -1167,7 +1242,9 @@
       const shield = shieldBadge(entity);
       if (shield) title.append(shield);
       body.append(title, node('small', '', `X ${coord(entity._position.x)} · Z ${coord(entity._position.z)}`));
-      button.append(body, node('span', 'origin', originLabel(entity)));
+      const origin = node('span', 'origin', originLabel(entity));
+      origin.title = `${sourceLabel(entity)}${isSpawn(entity) ? ' · 刷新点' : ''}`;
+      button.append(body, origin);
       button.addEventListener('click', () => { focusEntity(entity); closeSheet(); });
       list.append(button);
     }
@@ -1231,9 +1308,12 @@
   function renderPointSheet() {
     if (!state.point) return;
     const entity = state.point.entity;
+    const rename = $('rename-point-entity');
+    if (rename) rename.hidden = !entity || !!toadstoolApi?.is?.(entity);
     $('point-kind').textContent = entity ? '物件' : '地图坐标';
     $('point-label').textContent = entity ? entity._label : '所选位置';
-    $('point-source').textContent = entity ? `${originLabel(entity)} · ${time(originTime(entity))} · 地图朝向仍待游戏内对照` : '手指点击或双指缩放定位；地图朝向仍待游戏内对照';
+    $('point-source').textContent = entity ? `${sourceLabel(entity)}${isSpawn(entity) ? ' · 刷新点' : ''} · ${time(originTime(entity))}${observation(entity) === 'current-scan' ? '，来自客户端本次已加载的数据' : '，来自全局缓存，不代表当前仍存在或存活'} · 地图朝向仍待游戏内对照` : '手指点击或双指缩放定位；地图朝向仍待游戏内对照';
+    if (entity && toadstoolApi?.is?.(entity)) $('point-source').textContent += ' ' + toadstoolApi.stateNote(entity, time);
     const shield = entity?._shield, shieldEl = $('point-shield');
     if (shieldEl) {
       shieldEl.hidden = !shield;
@@ -1367,10 +1447,9 @@
       const snapshot = {
         map: state.map, archiveName: state.archive.name, layerName: layerLabel(layerKind(state.layerMeta || state.map)),
         selectedTypes: types, visibleEntities: entities,
-        sourceLabel: state.source === 'cached-layout' ? '缓存位置' : '全部来源', infoLines: exportInfoLines(),
+        sourceLabel: sourceLabelFor(state.source), infoLines: exportInfoLines(),
         capturedAt: state.map.entityScope?.capturedAt || state.map.capturedAt, layers: { ...state.layers },
       };
-      if (state.source === 'current-scan') snapshot.sourceLabel = '本次实采';
       const bundle = await archiveBundle(state.archive);
       await waitForImages([...scene.grounds.values()].map(info => info.textureUrl).concat(entities.map(entity => iconUrl(entity._descriptor.iconName || entity.prefab))));
       const mapEdge = Math.min(4096, Math.max(1536, Math.max(state.map.width, state.map.height) * 6));
@@ -1813,6 +1892,7 @@
     $('fit-map').addEventListener('click', fitMap);
     $('copy-coord').addEventListener('click', copyPoint);
     $('copy-point').addEventListener('click', copyPoint);
+    $('rename-point-entity').addEventListener('click', () => { const entity = state.point?.entity; if (entity) openEntityNameDialog(keyFor(entity)); });
     $('point-chip').addEventListener('click', () => openSheet('sheet-point'));
     $('point-chip').addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openSheet('sheet-point'); } });
     $('retry-map').addEventListener('click', () => { if (state.layerMeta) openLayer(state.layerMeta); });

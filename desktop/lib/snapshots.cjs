@@ -2,6 +2,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const toadstool=require('../public/entity-toadstool.js');
 const ROOT=path.resolve(__dirname,'..');
 const DEFAULT_DIRECTORY=path.join(ROOT,'data','worlds');
 const safeId=/^[0-9a-f]{24}$/;
@@ -112,12 +113,22 @@ function applyDetails(map,captureResult) {
     map.limitations=['地形取自客户端完整地图数组。',map.entityScope.note,'快照不包含采集后的服务器变化。'];
     map.stats.sceneEntities=(scene.entities||[]).length;map.stats.specialObjects=combined.filter(e=>e.specialKind).length;
   }
+  // A scene observation alone cannot distinguish an empty toadstool pit.
+  for(const e of map.entities||[])if(e.prefab==='toadstool_cap'){
+    e.toadstoolState='unknown';e.iconName=toadstool.iconNameFor(e);delete e.toadstoolScale;delete e.toadstoolStateAt;
+  }
   const global=captureResult.worldPrefabs;
   if(global){
     if(global.worldId&&global.worldId!==map.source.roomId)throw Error('全局物件数据不属于此世界');
     const combined=[...map.entities],buckets=new Map(),key=(e,x=Math.floor(e.x),z=Math.floor(e.z))=>(e.prefab||e.iconName)+':'+x+':'+z;
     const index=e=>{const k=key(e);if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(e);};combined.forEach(index);
-    for(const e of global.entities||[]){let existing;for(let dx=-1;dx<=1&&!existing;dx++)for(let dz=-1;dz<=1&&!existing;dz++)existing=(buckets.get(key(e,Math.floor(e.x)+dx,Math.floor(e.z)+dz))||[]).find(other=>Math.hypot(other.x-e.x,other.z-e.z)<.35);if(!existing){const entity={...e};combined.push(entity);index(entity);}}
+    for(const e of global.entities||[]){let existing;for(let dx=-1;dx<=1&&!existing;dx++)for(let dz=-1;dz<=1&&!existing;dz++)existing=(buckets.get(key(e,Math.floor(e.x)+dx,Math.floor(e.z)+dz))||[]).find(other=>Math.hypot(other.x-e.x,other.z-e.z)<.35);if(!existing){existing={...e};combined.push(existing);index(existing);}
+      if(e.prefab==='toadstool_cap'){
+        existing.toadstoolState=e.toadstoolState||toadstool.stateFromScale(e.toadstoolScale);
+        existing.toadstoolScale=e.toadstoolScale||null;
+        existing.toadstoolStateAt=global.capturedAt||meta.capturedAt||null;
+        existing.iconName=toadstool.iconNameFor(existing);
+      }}
     map.entities=combined;map.entityCount=combined.length;
     map.entityScope={kind:'world-prefab-cache',complete:false,note:'包含当前层全局预制体缓存及已接收物件；远处缓存不保证反映采集后变化。',capturedAt:global.capturedAt||meta.capturedAt,containers:[...(map.entityScope?.containers||[]),...(global.containerStats||[])],diagnostics:[...(map.entityScope?.diagnostics||[]),...(global.diagnostics||[])]};
     map.stats.worldPrefabEntities=(global.entities||[]).length;map.stats.specialObjects=combined.filter(e=>e.specialKind).length;
@@ -160,7 +171,7 @@ async function captureDevice(device) {
     return saveCapture(device,result);
   } finally {capturing=false;}
 }
- return {listSnapshots,listAllSnapshots,readSnapshot,decorateDevices,buildSnapshotMap,saveCapture,updateDetails,trashSnapshots,captureDevice,summary,importMaps};
+ return {listSnapshots,listAllSnapshots,readSnapshot,decorateDevices,buildSnapshotMap,saveCapture,applyDetails,updateDetails,trashSnapshots,captureDevice,summary,importMaps};
 }
 const defaultStore=createSnapshotStore();
 module.exports={createSnapshotStore,buildSnapshotMap:defaultStore.buildSnapshotMap,...defaultStore};

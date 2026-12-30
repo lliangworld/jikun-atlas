@@ -62,20 +62,25 @@ async function registryInstalls() {
   return results;
 }
 
-async function processInstalls() {
-  if (process.platform !== 'win32') return [];
-  // MuMu can be installed in a custom directory; the running launcher gives its real root.
-  const script = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process -Filter \"Name like 'MuMu%'\" | Where-Object {$_.ExecutablePath} | Select-Object -ExpandProperty ExecutablePath) | ConvertTo-Json -Compress";
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  const { stdout } = await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
-  const parsed = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]');
+// MuMu can be installed in a custom directory that is neither registered nor in
+// a default location. Running MuMu processes expose their real install root.
+function installRootsFromExecutables(executables) {
   const results = [];
-  for (const executable of Array.isArray(parsed) ? parsed : [parsed]) {
+  for (const executable of Array.isArray(executables) ? executables : [executables]) {
     if (typeof executable !== 'string' || !executable) continue;
     const directory = path.dirname(executable);
     if (/^nx_main$/i.test(path.basename(directory))) results.push(path.dirname(directory));
   }
-  return results;
+  return [...new Map(results.map(value => [path.resolve(value).toLowerCase(), path.resolve(value)])).values()];
+}
+
+async function processInstalls() {
+  if (process.platform !== 'win32') return [];
+  const script = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process -Filter \"Name like 'MuMu%'\" | Where-Object {$_.ExecutablePath} | Select-Object -ExpandProperty ExecutablePath) | ConvertTo-Json -Compress";
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const { stdout } = await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
+  const parsed = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]');
+  return installRootsFromExecutables(parsed);
 }
 
 function defaultInstalls() {
@@ -312,4 +317,4 @@ async function readWorld(deviceId, worldId) {
   } finally { fs.closeSync(opened.disk.fd); }
 }
 
-module.exports = { discoverDevices, readWorld, normalizeLocalSave, isResourceIndex };
+module.exports = { discoverDevices, readWorld, normalizeLocalSave, isResourceIndex, installRootsFromExecutables, processInstalls };
