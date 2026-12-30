@@ -27,9 +27,9 @@ async function createSession({adbPath,serial}) {
   const base=BigInt(candidates[0].startHex);
   const ptr=async a=>(await reader.read(a,8)).readBigUInt64LE();
   let statics=0n,lastError=null;
-  // 0x7412228 / 0x71f9768 are GameApp object slots in the 2026-12-18 resource 0.0.1.472 layout.
+  // 0x7421248 / 0x6f38c90 are GameApp object slots in the 2026-12-29 resource 0.0.1.483 layout.
   // 0x7415240 / 0x6f2cc90 (0.0.1.471) and 0x7411ba8 / 0x7412ad8 (older) remain as fallbacks.
-  for(const rva of [0x7412228n,0x71f9768n,0x7415240n,0x6f2cc90n,0x7411ba8n,0x7412ad8n]){
+  for(const rva of [0x7421248n,0x6f38c90n,0x7412228n,0x71f9768n,0x7415240n,0x6f2cc90n,0x7411ba8n,0x7412ad8n]){
     try{
       const got=await ptr(base+rva);if(!got){lastError=waiting('等待游戏初始化');continue;}
       const klass=await ptr(got);if(!klass){lastError=waiting('等待游戏初始化');continue;}
