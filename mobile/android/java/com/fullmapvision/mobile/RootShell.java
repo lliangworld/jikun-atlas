@@ -227,8 +227,12 @@ final class RootShell {
     }
 
     private static Result execute(String command, long timeoutMs) throws IOException {
+        String preferred = lastWorkingCandidate != null ? lastWorkingCandidate : resolveCandidate();
+        java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+        if (preferred != null) candidates.add(preferred);
+        for (String candidate : CANDIDATES) candidates.add(candidate);
         IOException last = null;
-        for (String candidate : CANDIDATES) {
+        for (String candidate : candidates) {
             Process process;
             try {
                 process = new ProcessBuilder(candidate, "-c", command).redirectErrorStream(false).start();
@@ -264,6 +268,42 @@ final class RootShell {
             }
         }
         throw new IOException("未找到可用的 su，请确认手机已 Root 并在 Root 管理器中授权本应用。" + (last == null || last.getMessage() == null ? "" : "（" + last.getMessage() + "）"));
+    }
+
+    /**
+     * PATH may resolve to a stub or an unusable su on some ROMs even though a
+     * working KernelSU/Magisk/APatch su exists at an absolute path. Validate a
+     * candidate with a harmless `id -u` once and remember the one that returns
+     * uid 0, instead of assuming the first executable is the right one.
+     */
+    private static String resolveCandidate() {
+        java.util.LinkedHashSet<String> ordered = new java.util.LinkedHashSet<>();
+        if (lastWorkingCandidate != null) ordered.add(lastWorkingCandidate);
+        for (String candidate : CANDIDATES) ordered.add(candidate);
+        for (String candidate : ordered) {
+            Process process = null;
+            try {
+                process = new ProcessBuilder(candidate, "-c", "id -u").redirectErrorStream(true).start();
+                if (!process.waitFor(8000, TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly();
+                    continue;
+                }
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                copy(process.getInputStream(), output);
+                String value = new String(output.toByteArray(), StandardCharsets.UTF_8).trim();
+                String lastLine = value.isEmpty() ? "" : value.substring(value.lastIndexOf('\n') + 1).trim();
+                if (process.exitValue() == 0 && ("0".equals(value) || "0".equals(lastLine))) {
+                    lastWorkingCandidate = candidate;
+                    return candidate;
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException | RuntimeException ignored) {
+                if (process != null) process.destroyForcibly();
+            }
+        }
+        return null;
     }
 
     /**

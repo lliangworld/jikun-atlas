@@ -6,6 +6,7 @@
   const shieldsApi = window.MapEntityShields || null;
   const sourcesApi = window.MapEntitySources || null;
   const customNamesApi = window.MapCustomNames || null;
+  const toadstoolApi = window.MapToadstoolState || null;
   const storeLogic = window.MapStoreLogic;
   const nativeBridge = window.FullmapAndroid || null;
   const n = value => Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -117,7 +118,7 @@
     read: { eyebrow: '读取 · 导入', title: '把当前世界放进手机', art: helpArtRead(), copy: '<p>进入游戏目标世界后回到应用，点「一键读取当前地图」；也可以点「导入存档」选择桌面版导出的 JSON / PNG。</p><ul><li>读取需要 Root；MuMu 安卓 15 请先在 KernelSU 中授权本应用。</li><li>读取时不要退出游戏或切换世界。</li></ul>' },
     order: { eyebrow: '我的地图 · 编辑', title: '像歌单一样整理存档', art: helpArtOrder(), copy: '<p>点「编辑」后，拖动每行左侧的 <strong>⋮⋮</strong> 手柄就能调整顺序。</p><ul><li>顺序保存在本机，也支持用方向键移动。</li><li>编辑状态可重命名、导出 JSON 或删除本机副本。</li></ul>' },
     map: { eyebrow: '地图操作', title: '移动、缩放与点选', art: helpArtMap(), copy: '<p>单指拖动地图，双指捏合缩放；右下角的 <strong>＋ / − / 适应</strong> 也能缩放和回到全图。</p><ul><li>点标记或空地查看名称与坐标，可复制坐标。</li><li>上方页签切换主世界 / 地下；「ⓘ 存档信息」查看难度等详情。</li></ul>' },
-    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「已加载场景」仅覆盖角色附近当前已加载的对象；「全局缓存」含远处物件、刷新点与预置位置，不代表当前存在或存活。</li><li>点类型右侧「命名」（多内部变体请在详情里命名）或物件详情里的「自定义名称」可为任意物件改名；名称只保存在本机，清空并保存即恢复默认。</li><li>来源按钮显示各自记录数；下方结果可点击定位。</li></ul>' },
+    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「已加载场景」仅覆盖角色附近当前已加载的对象；「全局缓存」含远处物件、刷新点与预置位置，不代表当前存在或存活。</li><li>毒菌蟾蜍的刷新坑会区分「毒菌蟾蜍」「蟾蜍空坑」「蟾蜍坑（状态未知）」；仅推断为已刷新的坑默认勾选，其余可在「特殊地标」中开启。</li><li>点类型右侧「命名」（多内部变体请在详情里命名）或物件详情里的「自定义名称」可为大多数物件改名；蟾蜍坑状态不参与自定义命名。名称只保存在本机，清空并保存即恢复默认。</li><li>来源按钮显示各自记录数；下方结果可点击定位。</li></ul>' },
     export: { eyebrow: '图层 · 导出', title: '导出一张带信息的地图 PNG', art: helpArtExport(), copy: '<p>在「图层」里开关地形纹理、物件名称、地形名、道路和网格，再点「导出当前图层 PNG」。</p><ul><li>PNG 带存档信息、元素盾、中文图例，并内嵌完整存档 JSON，可再次导入。</li><li>导出当前图层的完整地图，不受当前缩放影响。</li></ul>' },
   };
 
@@ -209,12 +210,17 @@
     return old && /[\u3400-\u9fff]/.test(old) && !/[a-zA-Z_]/.test(old) ? old : '未识别物件';
   }
   function labelFor(entity) {
-    return customNamesApi?.labelFor?.(state.customNames, keyFor(entity)) || officialLabelFor(entity);
+    return customNamesApi?.labelFor?.(state.customNames, keyFor(entity)) || (toadstoolApi?.is?.(entity) ? toadstoolApi.labelFor(entity) : '') || officialLabelFor(entity);
   }
   function descriptor(entity) {
     const key = typeof entity === 'string' ? entity : keyFor(entity);
     const result = { ...(catalog.get?.(key) || { prefab: key, label: typeof entity === 'string' ? '未识别物件' : labelFor(entity), category: 'other', defaultSelected: DEFAULT_PREFAB.has(key), iconName: key }) };
     if (typeof entity === 'object' && entity) {
+      if (toadstoolApi?.is?.(entity)) {
+        result.label = customNamesApi?.labelFor?.(state.customNames, keyFor(entity)) || toadstoolApi.labelFor(entity);
+        result.iconName = toadstoolApi.iconNameFor(entity);
+        result.defaultSelected = toadstoolApi.defaultSelectedFor(entity);
+      }
       if (entity.isBoss || entity.nativeKind === 'boss') { result.category = 'boss'; result.defaultSelected = true; }
       else if (entity.isCreature || entity.nativeKind === 'creature') { if (!/boss/.test(result.category)) result.category = 'creature'; }
     }
@@ -303,7 +309,7 @@
       type.categoryLabel = categoryName(type.category);
       type.category = type.categoryLabel;
       type.hasCustom = type.prefabs.some(p => !!customNamesApi?.labelFor?.(state.customNames, p));
-      type.editablePrefab = type.prefabs.length === 1 ? type.prefabs[0] : null;
+      type.editablePrefab = type.prefabs.length === 1 && type.prefabs[0] !== 'toadstool_cap' ? type.prefabs[0] : null;
       type.searchText = [type.searchText, ...type.prefabs.map(p => officialLabelFor(p))].join(' ').toLocaleLowerCase();
       for (const entity of type.entities) {
         entity._key = type.key;
@@ -1303,10 +1309,11 @@
     if (!state.point) return;
     const entity = state.point.entity;
     const rename = $('rename-point-entity');
-    if (rename) rename.hidden = !entity;
+    if (rename) rename.hidden = !entity || !!toadstoolApi?.is?.(entity);
     $('point-kind').textContent = entity ? '物件' : '地图坐标';
     $('point-label').textContent = entity ? entity._label : '所选位置';
     $('point-source').textContent = entity ? `${sourceLabel(entity)}${isSpawn(entity) ? ' · 刷新点' : ''} · ${time(originTime(entity))}${observation(entity) === 'current-scan' ? '，来自客户端本次已加载的数据' : '，来自全局缓存，不代表当前仍存在或存活'} · 地图朝向仍待游戏内对照` : '手指点击或双指缩放定位；地图朝向仍待游戏内对照';
+    if (entity && toadstoolApi?.is?.(entity)) $('point-source').textContent += ' ' + toadstoolApi.stateNote(entity, time);
     const shield = entity?._shield, shieldEl = $('point-shield');
     if (shieldEl) {
       shieldEl.hidden = !shield;

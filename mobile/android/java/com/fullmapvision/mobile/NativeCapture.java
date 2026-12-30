@@ -65,14 +65,28 @@ final class NativeCapture {
     private static final class PrefabRecord {
         long id, objectId, namePointer;
         float x, z;
+        boolean hasScale;
+        float scaleX, scaleY;
     }
 
     private NativeCapture() {}
 
     static JSONObject capture(Context context, CaptureProfile profile) throws CaptureError {
+        int[] pids = findGamePids();
+        CaptureError last = null;
+        for (int pid : pids) {
+            try {
+                return capturePid(context, profile, pid);
+            } catch (CaptureError error) {
+                last = error;
+            }
+        }
+        throw last != null ? last : new CaptureError("GAME_NOT_RUNNING", "未发现正在运行的游戏进程，请先启动游戏并进入世界。");
+    }
+
+    private static JSONObject capturePid(Context context, CaptureProfile profile, int pid) throws CaptureError {
         try {
             long t0 = SystemClock.elapsedRealtime(), t;
-            int pid = findGamePid();
             long tPid = SystemClock.elapsedRealtime();
             RootShell.openSession();
             try {
@@ -131,17 +145,24 @@ final class NativeCapture {
         }
     }
 
-    private static int findGamePid() throws CaptureError {
+    private static int[] findGamePids() throws CaptureError {
         RootShell.Result result = root("pidof " + PACKAGE_NAME, 20000);
         String output = new String(result.stdout, StandardCharsets.UTF_8).trim();
         if (output.isEmpty()) throw new CaptureError("GAME_NOT_RUNNING", "未发现正在运行的游戏进程，请先启动游戏并进入世界。");
-        String first = output.split("\\s+")[0];
-        if (!first.matches("\\d+")) throw new CaptureError("GAME_NOT_RUNNING", "未发现正在运行的游戏进程。");
-        int pid;
-        try { pid = Integer.parseInt(first); }
-        catch (NumberFormatException error) { throw new CaptureError("GAME_NOT_RUNNING", "游戏进程号无效。"); }
-        if (pid <= 0) throw new CaptureError("GAME_NOT_RUNNING", "游戏进程号无效。");
-        return pid;
+        LinkedHashSet<Integer> pids = new LinkedHashSet<>();
+        for (String token : output.split("\\s+")) {
+            if (!token.matches("\\d+")) continue;
+            try {
+                int pid = Integer.parseInt(token);
+                if (pid > 0) pids.add(pid);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (pids.isEmpty()) throw new CaptureError("GAME_NOT_RUNNING", "游戏进程号无效。");
+        int[] values = new int[pids.size()];
+        int index = 0;
+        for (int pid : pids) values[index++] = pid;
+        return values;
     }
 
     private static long findLibraryBase(int pid, String libraryName, long expectedSegmentSize) throws CaptureError {
@@ -587,6 +608,8 @@ final class NativeCapture {
             int idOffset = requireField(fields, "ID", 16), objectIdOffset = requireField(fields, "ObjID", 20);
             int xOffset = requireField(fields, "X", 24), zOffset = requireField(fields, "Z", 28);
             int prefabOffset = requireField(fields, "Prefab", 40), recycleOffset = requireField(fields, "recycle", 92);
+            int scaleOffset = fields.getOrDefault("scale", -1);
+            if (scaleOffset < 0 || scaleOffset + 8 > 96) scaleOffset = -1;
             ArrayList<PrefabRecord> records = new ArrayList<>();
             long[] recordAddresses = new long[count];
             int[] recordLengths = new int[count];
@@ -615,6 +638,11 @@ final class NativeCapture {
                 parsed.x = x;
                 parsed.z = z;
                 parsed.namePointer = namePointer;
+                if (scaleOffset >= 0) {
+                    parsed.hasScale = true;
+                    parsed.scaleX = readFloat(record, scaleOffset);
+                    parsed.scaleY = readFloat(record, scaleOffset + 4);
+                }
                 records.add(parsed);
             }
             LinkedHashSet<Long> namePointers = new LinkedHashSet<>();
@@ -687,6 +715,13 @@ final class NativeCapture {
                 if (special != null) entity.put("specialKind", special);
                 entity.put("source", "world-prefab-cache");
                 entity.put("positionConfidence", "native-PrefabInfo-float-fields");
+                if ("toadstool_cap".equals(prefab) && record.hasScale) {
+                    String state = toadstoolState(record.scaleX, record.scaleY);
+                    entity.put("toadstoolState", state);
+                    entity.put("toadstoolScale", new JSONArray().put(record.scaleX).put(record.scaleY));
+                    entity.put("toadstoolStateAt", capturedAt);
+                    if ("empty".equals(state)) entity.put("iconName", "toadstool_hole");
+                }
                 entities.put(entity);
                 accepted++;
             }
@@ -879,6 +914,13 @@ final class NativeCapture {
         } catch (Exception error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    private static String toadstoolState(float x, float y) {
+        if (!Float.isFinite(x) || !Float.isFinite(y)) return "unknown";
+        if (Math.abs(x) < 1e-6f && Math.abs(y) < 1e-6f) return "empty";
+        if (Math.abs(x - 1f) < 1e-6f && Math.abs(y - 1f) < 1e-6f) return "present";
+        return "unknown";
     }
 
     private static String sha256(byte[] data) {
