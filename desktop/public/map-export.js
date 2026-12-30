@@ -239,7 +239,7 @@
     ctx.strokeStyle='#cbd5c5';ctx.beginPath();ctx.moveTo(margin,layout.footerTop);ctx.lineTo(width-margin,layout.footerTop);ctx.stroke();
     ctx.font=`17px ${FONT}`;ctx.fillStyle='#627265';
     ctx.fillText('荒野图志 · 当前图层全图 · 按导出时的类型和来源筛选',margin,layout.footerTop+18);
-    ctx.fillText('缓存位置及刷新点不代表当前存在或存活；地图朝向与网页显示一致。',margin,layout.footerTop+46);
+    ctx.fillText('全局缓存及刷新点不代表当前存在或存活；已加载场景仅覆盖角色附近；地图朝向与网页显示一致。',margin,layout.footerTop+46);
   }
   async function create(snapshot,options={}){
     if(typeof options.renderMap!=='function')throw Error('地图导出绘制器未就绪。');

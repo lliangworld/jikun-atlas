@@ -3,9 +3,11 @@
 const $=id=>document.getElementById(id),canvas=$('map-canvas'),context=canvas.getContext('2d',{alpha:true}),stage=$('map-stage'),catalog=window.MapEntityCatalog||{};
 const groupsApi=window.MapEntityGroups;
 const shieldsApi=window.MapEntityShields||null;
+const sourcesApi=window.MapEntitySources||null;
+const customNamesApi=window.MapCustomNames||null;
 const defaults=new Set(['sculpture_knighthead','sculpture_bishophead','sculpture_rooknose','sculpture_knight','sculpture_bishop','sculpture_rook','sculpture_knightbody','sculpture_bishopbody','sculpture_rookbody']);
 let saved;try{saved=JSON.parse(localStorage.getItem('fullmapvision.selection.v3')||'null');}catch{}
-const state={archives:[],archive:null,map:null,layer:null,archiveQuery:'',query:'',source:'all',selected:new Set(),types:[],prefs:prefs(saved),art:null,terrain:null,overview:null,images:new Map(),icons:new Map(),chunks:new Map(),regions:[],view:{x:0,y:0,scale:1,fitScale:1},width:0,height:0,dpr:1,frame:0,point:null,drag:null,busy:false,request:0,limit:60,layers:{textures:true,labels:true,regions:true,routes:true,grid:false},dialog:null,menu:null,archiveEditing:false,archiveOrder:(()=>{try{const value=JSON.parse(localStorage.getItem('fullmapvision.desktop.archiveOrder.v1')||'[]');return Array.isArray(value)?value.filter(id=>typeof id==='string').slice(0,1000):[];}catch{return[];}})()};
+const state={archives:[],archive:null,map:null,layer:null,archiveQuery:'',query:'',source:'all',selected:new Set(),types:[],prefs:prefs(saved),customNames:(()=>{try{return customNamesApi?.load?.(localStorage)||{};}catch{return{};}})(),art:null,terrain:null,overview:null,images:new Map(),icons:new Map(),chunks:new Map(),regions:[],view:{x:0,y:0,scale:1,fitScale:1},width:0,height:0,dpr:1,frame:0,point:null,drag:null,busy:false,request:0,limit:60,layers:{textures:true,labels:true,regions:true,routes:true,grid:false},dialog:null,menu:null,archiveEditing:false,archiveOrder:(()=>{try{const value=JSON.parse(localStorage.getItem('fullmapvision.desktop.archiveOrder.v1')||'[]');return Array.isArray(value)?value.filter(id=>typeof id==='string').slice(0,1000):[];}catch{return[];}})()};
 const renderer=window.MapRenderer.create({imageFor,iconUrl,onReady:scheduleRender});
 let visibleCache=null,groundCache=new Map(),exportBusy=false;
 const n=v=>Number.isFinite(Number(v))?Number(v):0,num=v=>n(v).toLocaleString('zh-CN'),coord=v=>(Math.round(n(v)*10)/10).toFixed(1).replace(/\.0$/,'');
@@ -14,14 +16,17 @@ function shieldBadge(entity){const s=entity?._shield;if(!s)return null;const b=n
 const mapGlyph='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>';
 function mapIcon(cls){const e=node('span',cls);e.innerHTML=mapGlyph;return e;}
 function time(v,short=false){const d=new Date(v);return Number.isFinite(d.getTime())?d.toLocaleString('zh-CN',{timeZone:'Asia/Hong_Kong',...(short?{}:{year:'numeric'}),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'未记录时间';}
-const keyFor=e=>String(e.prefab||e.iconName||e.type||'unknown');
-function labelFor(e){const value=catalog.labelFor?.(e);if(value&&/[\u3400-\u9fff]/.test(value))return value;const old=e?.label||e?.name;return old&&/[\u3400-\u9fff]/.test(old)&&!/[a-zA-Z_]/.test(old)?old:'未识别物件';}
+const keyFor=e=>typeof e==='string'?e:String(e?.prefab||e?.iconName||e?.type||'unknown');
+function officialLabelFor(e){const value=catalog.labelFor?.(e);if(value&&/[\u3400-\u9fff]/.test(value))return value;const old=e?.label||e?.name;return old&&/[\u3400-\u9fff]/.test(old)&&!/[a-zA-Z_]/.test(old)?old:'未识别物件';}
+function labelFor(e){return customNamesApi?.labelFor?.(state.customNames,keyFor(e))||officialLabelFor(e);}
 function descriptor(e){const key=typeof e==='string'?e:keyFor(e),d={...(catalog.get?.(key)||{prefab:key,label:typeof e==='string'?'未识别物件':labelFor(e),category:'other',defaultSelected:defaults.has(key),iconName:key})};if(typeof e==='object'){if(e.isBoss||e.nativeKind==='boss'){d.category='boss';d.defaultSelected=true;}else if(e.isCreature||e.nativeKind==='creature'){if(!/boss/.test(d.category))d.category='creature';}}return d;}
 const isDefault=key=>catalog.defaultSelected?!!catalog.defaultSelected(key):!!descriptor(key).defaultSelected;
 function categoryName(v){const names={marble:'可疑大理石','marble-base':'大理石基座',base:'大理石基座',boss:'首领', 'boss-spawn':'首领刷新点',creature:'生物',spawn:'生物刷新点',resource:'常见物资',teleport:'传送与洞穴',landmark:'特殊地标',other:'其他物件',unknown:'其他物件'};return names[v]||(/[\u3400-\u9fff]/.test(v||'')?v:'其他物件');}
-const observation=e=>e.observationType||(e.source==='loaded-scene-object'?'current-scan':'cached-layout');
+const observation=e=>sourcesApi?.observation?.(e)||(e?.observationType==='current-scan'||e?.source==='loaded-scene-object'?'current-scan':'cached-layout');
 const isSpawn=e=>/boss-spawn|刷新点|生成点/.test(descriptor(e).category||'')||/_spawner$/.test(keyFor(e));
-const originLabel=e=>isSpawn(e)?'刷新点':observation(e)==='current-scan'?'本次实采':'缓存位置';
+const sourceLabel=e=>sourcesApi?.label?.(observation(e))||(observation(e)==='current-scan'?'已加载场景（角色附近）':'全局缓存位置');
+const sourceLabelFor=value=>sourcesApi?.label?.(value)||(value==='current-scan'?'已加载场景（角色附近）':value==='cached-layout'?'全局缓存位置':'全部来源');
+const originLabel=e=>isSpawn(e)?'刷新点':sourceLabel(e);
 const originTime=e=>e.observedAt||e.cachedAt||state.map?.entityScope?.capturedAt||state.map?.capturedAt;
 function layerKind(l){return l.layer||(typeof l.inDSTCave==='boolean'?(l.inDSTCave?'underground':'surface'):typeof l.source?.inDSTCave==='boolean'?(l.source.inDSTCave?'underground':'surface'):'unknown');}
 const layerLabel=k=>({surface:'主世界',underground:'地下',home:'家园',unknown:'未识别图层'})[k]||'未识别图层';
@@ -129,20 +134,106 @@ async function submitDialog(event){event.preventDefault();const a=state.dialog;i
 function displayMap(map,l){$('export-png').disabled=exportBusy;const same=state.map?.id===map.id;state.map={...map,entities:Array.isArray(map.entities)?map.entities.map(e=>({...e})):[],routes:map.routes||[]};state.layer=l;state.point=null;state.query='';$('entity-search').value='';state.limit=60;prepareEntities();buildTerrain();renderLayerTabs();renderFilters();renderResults();renderLegend();renderMapInformation();$('map-empty').hidden=true;$('map-error').hidden=true;$('map-loading').hidden=true;$('point-section').hidden=true;$('map-controls').hidden=false;$('north-arrow').hidden=false;$('source-badge').hidden=false;$('map-caption').hidden=false;if(!same)fitMap();else scheduleRender();}
 function getPosition(e){const m=state.map,s=m.coordinateSystem||{},size=n(s.tileSize)||4,ox=Number.isFinite(s.originX)?s.originX:-m.width*size/2,oz=Number.isFinite(s.originZ)?s.originZ:-m.height*size/2,x=Number.isFinite(e.tileX)?e.tileX:(n(e.x)-ox)/size,y=Number.isFinite(e.tileY)?e.tileY:(n(e.z)-oz)/size;return{tileX:x,tileY:y,x:Number.isFinite(e.x)?e.x:ox+x*size,z:Number.isFinite(e.z)?e.z:oz+y*size};}
 function prepareEntities(){
-  for(let i=0;i<state.map.entities.length;i++){const e=state.map.entities[i],d=descriptor(e);e.id=e.id||'marker-'+i;e._descriptor=d;e._label=labelFor(e);if(e._label==='未识别物件'&&d.category==='boss')e._label='未识别首领';else if(e._label==='未识别物件'&&d.category==='creature')e._label='未识别生物';const shield=shieldsApi?.infoFor?.(e.prefab||d.prefab);e._shield=shield?{key:shield.key,label:shield.label,badge:shield.badge,color:shield.color}:null;e._position=getPosition(e);e._category=categoryName(d.category);e._priority=rank(e);}
+  for(let i=0;i<state.map.entities.length;i++){const e=state.map.entities[i],d=descriptor(e);e.id=e.id||'marker-'+i;e._descriptor=d;e._label=labelFor(e);delete e._labelWidth;if(e._label==='未识别物件'&&d.category==='boss')e._label='未识别首领';else if(e._label==='未识别物件'&&d.category==='creature')e._label='未识别生物';const shield=shieldsApi?.infoFor?.(e.prefab||d.prefab);e._shield=shield?{key:shield.key,label:shield.label,badge:shield.badge,color:shield.color}:null;e._position=getPosition(e);e._category=categoryName(d.category);e._priority=rank(e);}
   state.types=groupsApi.build(state.map.entities,{describe:e=>({...e._descriptor,label:e._label}),source:observation});
-  for(const t of state.types){t.categoryId=t.category;t.categoryLabel=categoryName(t.category);t.category=t.categoryLabel;for(const e of t.entities){e._key=t.key;e._search=[e._label,e._category,...t.prefabs].join(' ').toLocaleLowerCase();}}
+  for(const t of state.types){t.categoryId=t.category;t.categoryLabel=categoryName(t.category);t.category=t.categoryLabel;t.hasCustom=t.prefabs.some(p=>!!customNamesApi?.labelFor?.(state.customNames,p));t.editablePrefab=t.prefabs.length===1?t.prefabs[0]:null;t.searchText=[t.searchText,...t.prefabs.map(p=>officialLabelFor(p))].join(' ').toLocaleLowerCase();for(const e of t.entities){e._key=t.key;e._search=[e._label,e._category,...t.prefabs].join(' ').toLocaleLowerCase();}}
   let unknown=0;for(const t of state.types)if(t.label==='未识别物件')t.label='未识别物件 '+(++unknown);applyPrefs();visibleCache=null;
 }
 function entityVisible(e){return state.selected.has(e._key)&&(state.source==='all'||observation(e)===state.source);}
 function visibleEntities(){if(!state.map)return[];if(!visibleCache||visibleCache.map!==state.map||visibleCache.selected!==state.selected||visibleCache.source!==state.source){const entities=state.map.entities.filter(entityVisible).sort((a,b)=>rank(b)-rank(a)||a._label.localeCompare(b._label,'zh-CN'));visibleCache={map:state.map,selected:state.selected,source:state.source,entities};renderer.setEntities(entities);}return visibleCache.entities;}
 function updateFilters(){applyPrefs();savePrefs();state.limit=60;if(state.point?.entity&&!entityVisible(state.point.entity)){state.point=null;$('point-section').hidden=true;$('copy-coordinate').disabled=true;}renderFilters();renderResults();renderMapInformation();scheduleRender();}
-function renderFilters(){const box=$('category-chips');box.replaceChildren();const groups=new Map();for(const t of state.types){if(!groups.has(t.category))groups.set(t.category,[]);groups.get(t.category).push(t);}for(const[category,types]of groups){const chosen=types.filter(t=>state.selected.has(t.key)).length,b=node('button','category-chip');b.type='button';b.classList.toggle('active',chosen===types.length);b.classList.toggle('partial',chosen>0&&chosen<types.length);b.setAttribute('aria-pressed',String(chosen===types.length));b.append(document.createTextNode(category),node('span','',`${chosen}/${types.length}`));b.addEventListener('click',()=>{state.prefs.categories[category]=chosen<types.length;for(const t of types)groupsApi.clearOverride(state.prefs,t);updateFilters();});box.append(b);}const list=$('entity-filters');list.replaceChildren();const matchesType=t=>!state.query||`${t.searchText} ${t.category}`.toLocaleLowerCase().includes(state.query);const found=state.query?[...state.types.filter(t=>state.selected.has(t.key)&&!matchesType(t)),...state.types.filter(matchesType)]:state.types;if(!found.length)list.append(node('p','section-empty',state.map?'没有匹配的物件类型':'打开地图后可选择物件类型'));for(const t of found){const label=node('label','entity-filter'),input=document.createElement('input');input.type='checkbox';input.checked=state.selected.has(t.key);input.dataset.entityType=t.prefabs[0];input.dataset.groupKey=t.key;input.addEventListener('change',()=>{groupsApi.setEnabled(state.prefs,t,input.checked);updateFilters();});label.append(input);const url=iconUrl(t.iconName);if(url){const img=document.createElement('img');img.src=url;img.alt='';img.loading='lazy';label.append(img);}label.append(node('span','entity-filter-name',t.label),node('span','entity-filter-count',num(t.count)));list.append(label);}renderObservationFilters();}
-function renderObservationFilters(){let box=$('observation-filters');if(!box){box=node('div','observation-filters');box.id='observation-filters';$('category-chips').before(box);}box.replaceChildren();for(const[key,label]of[['all','全部来源'],['current-scan','本次实采'],['cached-layout','缓存位置']]){const b=node('button',state.source===key?'active':'',label);b.type='button';b.setAttribute('aria-pressed',String(state.source===key));b.addEventListener('click',()=>{state.source=key;state.limit=60;renderObservationFilters();renderResults();scheduleRender();});box.append(b);}}
+function renderFilters(){
+  const box=$('category-chips');box.replaceChildren();
+  const groups=new Map();for(const t of state.types){if(!groups.has(t.category))groups.set(t.category,[]);groups.get(t.category).push(t);}
+  for(const[category,types]of groups){
+    const chosen=types.filter(t=>state.selected.has(t.key)).length,b=node('button','category-chip');
+    b.type='button';b.classList.toggle('active',chosen===types.length);b.classList.toggle('partial',chosen>0&&chosen<types.length);
+    b.setAttribute('aria-pressed',String(chosen===types.length));b.append(document.createTextNode(category),node('span','',`${chosen}/${types.length}`));
+    b.addEventListener('click',()=>{state.prefs.categories[category]=chosen<types.length;for(const t of types)groupsApi.clearOverride(state.prefs,t);updateFilters();});
+    box.append(b);
+  }
+  const list=$('entity-filters');list.replaceChildren();
+  const matchesType=t=>!state.query||`${t.searchText} ${t.category}`.toLocaleLowerCase().includes(state.query);
+  const found=state.query?[...state.types.filter(t=>state.selected.has(t.key)&&!matchesType(t)),...state.types.filter(matchesType)]:state.types;
+  if(!found.length)list.append(node('p','section-empty',state.map?'没有匹配的物件类型':'打开地图后可选择物件类型'));
+  for(const t of found){
+    const label=node('label','entity-filter'),input=document.createElement('input');
+    input.type='checkbox';input.checked=state.selected.has(t.key);input.dataset.entityType=t.prefabs[0];input.dataset.groupKey=t.key;
+    input.addEventListener('change',()=>{groupsApi.setEnabled(state.prefs,t,input.checked);updateFilters();});
+    label.append(input);
+    const url=iconUrl(t.iconName);if(url){const img=document.createElement('img');img.src=url;img.alt='';img.loading='lazy';label.append(img);}
+    label.append(node('span','entity-filter-name',t.label));
+    if(t.hasCustom)label.append(node('span','custom-name-tag','自定义'));
+    label.append(node('span','entity-filter-count',num(t.count)));
+    if(t.editablePrefab){
+      const edit=node('button','name-edit','命名');edit.type='button';edit.title=`自定义名称：${t.label}`;edit.setAttribute('aria-label',`自定义名称：${t.label}`);
+      edit.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();openEntityNameDialog(t.editablePrefab);});
+      label.append(edit);
+    }
+    list.append(label);
+  }
+  renderObservationFilters();
+}
+function renderObservationFilters(){
+  let box=$('observation-filters');
+  if(!box){box=node('div','observation-filters');box.id='observation-filters';$('category-chips').before(box);}
+  box.replaceChildren();
+  const counts=sourcesApi?.counts?.(state.map?.entities||[])||{all:0,'current-scan':0,'cached-layout':0};
+  for(const key of ['all','current-scan','cached-layout']){
+    const label=sourcesApi?.shortLabel?.(key)||(key==='current-scan'?'已加载场景':key==='cached-layout'?'全局缓存':'全部来源');
+    const b=node('button',state.source===key?'active':'');
+    b.type='button';b.dataset.source=key;b.setAttribute('aria-pressed',String(state.source===key));
+    b.setAttribute('aria-label',`${label}：${num(counts[key])} 项`);
+    b.title=key==='current-scan'?'只包含角色附近当前已加载的对象':key==='cached-layout'?'包含远处物件、刷新点与预置位置，不代表当前存在或存活':'当前图层的全部来源记录';
+    b.append(document.createTextNode(label),node('span','source-count',num(counts[key])));
+    b.addEventListener('click',()=>{state.source=key;state.limit=60;renderObservationFilters();renderResults();scheduleRender();});
+    box.append(b);
+  }
+  box.append(node('p','observation-note',state.map?`已加载场景仅覆盖角色附近当前已加载的对象（${num(counts['current-scan'])} 项）；全局缓存包含远处物件、刷新点与预置位置（${num(counts['cached-layout'])} 项），不代表当前存在或存活。`:'打开地图后可区分角色附近的已加载场景与全局缓存。'));
+}
+function openEntityNameDialog(prefab){
+  const key=keyFor(prefab);
+  if(!key||!customNamesApi||!state.map){toast('打开地图后才能命名物件。');return;}
+  const current=customNamesApi.labelFor(state.customNames,key),official=officialLabelFor(key);
+  const type=state.types.find(t=>t.prefabs.includes(key));
+  $('entity-name-dialog').dataset.prefab=key;
+  $('entity-name-title').textContent=current?'编辑自定义名称':'自定义名称';
+  $('entity-name-description').textContent=`将替换「${current||type?.label||official}」在筛选、地图标签、结果与 PNG 中的显示名；仅保存在当前设备，不会修改游戏或存档。留空并保存可恢复默认名称（${official}）。内部标识：${key}。`;
+  const input=$('entity-name-input');input.value=current;input.placeholder=official;
+  $('entity-name-error').hidden=true;
+  if(!$('entity-name-dialog').open)$('entity-name-dialog').showModal();
+  setTimeout(()=>{input.focus();input.select();},30);
+}
+function applyEntityCustomName(prefab,name){
+  if(!customNamesApi)return{ok:false,error:'自定义名称模块尚未加载，请刷新页面后重试。'};
+  const key=keyFor(prefab),official=officialLabelFor(key),clean=customNamesApi.cleanName(name);
+  const next=clean&&clean!==official?customNamesApi.set(state.customNames,key,clean):customNamesApi.remove(state.customNames,key);
+  if(!customNamesApi.save(localStorage,next))return{ok:false,error:'浏览器未允许保存本地数据，名称未修改。'};
+  const selectedBefore=new Set();
+  for(const type of state.types)if(state.selected.has(type.key))for(const p of type.prefabs)selectedBefore.add(p);
+  state.customNames=next;
+  prepareEntities();
+  const renamed=state.types.find(type=>type.prefabs.includes(key));
+  if(renamed){groupsApi.setEnabled(state.prefs,renamed,renamed.prefabs.some(p=>selectedBefore.has(p)));applyPrefs();}
+  updateFilters();
+  if(state.point?.entity)choosePoint(state.point,state.point.entity);
+  const applied=customNamesApi.labelFor(state.customNames,key);
+  return{ok:true,reset:!applied,label:applied||official};
+}
+function submitEntityName(event){
+  event.preventDefault();
+  const prefab=$('entity-name-dialog').dataset.prefab,errorEl=$('entity-name-error');
+  const error=customNamesApi?.validateName?.($('entity-name-input').value)||'';
+  if(error){errorEl.textContent=error;errorEl.hidden=false;return;}
+  const result=applyEntityCustomName(prefab,$('entity-name-input').value);
+  if(!result.ok){errorEl.textContent=result.error;errorEl.hidden=false;return;}
+  $('entity-name-dialog').close();
+  toast(result.reset?'已恢复默认名称':`已保存自定义名称「${result.label}」`);
+}
 function rank(e){if(e._priority!==undefined)return e._priority;const k=keyFor(e),cat=descriptor(e).category||'';return/sculpture_(knighthead|bishophead|rooknose)/.test(k)?6:/sculpture_(knight|bishop|rook)/.test(k)?5:/boss|首领/.test(cat)?4:e.specialKind?3:observation(e)==='current-scan'?2:1;}
-function renderResults(){if(state.point?.entity&&!entityVisible(state.point.entity)){state.point=null;$('point-section').hidden=true;$('copy-coordinate').disabled=true;$('hover-tooltip').hidden=true;}const list=$('entity-results');list.replaceChildren();const visible=visibleEntities();$('visible-entity-count').textContent=num(visible.length);$('visible-entity-count').title=state.map?`${num(visible.length)} / ${num(state.map.entities.length)} 个物件`:'没有打开地图';$('result-count').textContent=`${num(visible.length)} 个`;if(!visible.length){list.append(node('p','section-empty',state.map?'没有符合条件的物件，可勾选其他类型。':'打开地图后在这里查看所选物件。'));return;}for(const e of visible.slice(0,state.limit)){const b=node('button','entity-result');b.type='button';b.dataset.entityId=e.id;b.classList.toggle('active',state.point?.entity?.id===e.id);const url=iconUrl(descriptor(e).iconName||e.iconName||e.prefab);if(url){const img=document.createElement('img');img.src=url;img.alt='';img.loading='lazy';b.append(img);}const body=node('span','entity-result-body');const title=node('strong','',e._label);const shield=shieldBadge(e);if(shield)title.append(shield);body.append(title,node('small','',`X ${coord(e._position.x)} · Z ${coord(e._position.z)}`));b.append(body,node('span','origin',originLabel(e)));b.addEventListener('click',()=>focusEntity(e));list.append(b);}if(visible.length>state.limit){const more=node('button','more-results',`再显示 ${Math.min(60,visible.length-state.limit)} 项`);more.addEventListener('click',()=>{state.limit+=60;renderResults();});list.append(more);}}
+function renderResults(){if(state.point?.entity&&!entityVisible(state.point.entity)){state.point=null;$('point-section').hidden=true;$('copy-coordinate').disabled=true;$('hover-tooltip').hidden=true;}const list=$('entity-results');list.replaceChildren();const visible=visibleEntities();$('visible-entity-count').textContent=num(visible.length);$('visible-entity-count').title=state.map?`${num(visible.length)} / ${num(state.map.entities.length)} 个物件`:'没有打开地图';$('result-count').textContent=`${num(visible.length)} 个`;if(!visible.length){list.append(node('p','section-empty',state.map?'没有符合条件的物件，可勾选其他类型。':'打开地图后在这里查看所选物件。'));return;}for(const e of visible.slice(0,state.limit)){const b=node('button','entity-result');b.type='button';b.dataset.entityId=e.id;b.classList.toggle('active',state.point?.entity?.id===e.id);const url=iconUrl(descriptor(e).iconName||e.iconName||e.prefab);if(url){const img=document.createElement('img');img.src=url;img.alt='';img.loading='lazy';b.append(img);}const body=node('span','entity-result-body');const title=node('strong','',e._label);const shield=shieldBadge(e);if(shield)title.append(shield);body.append(title,node('small','',`X ${coord(e._position.x)} · Z ${coord(e._position.z)}`));const origin=node('span','origin',originLabel(e));origin.title=`${sourceLabel(e)}${isSpawn(e)?' · 刷新点':''}`;b.append(body,origin);b.addEventListener('click',()=>focusEntity(e));list.append(b);}if(visible.length>state.limit){const more=node('button','more-results',`再显示 ${Math.min(60,visible.length-state.limit)} 项`);more.addEventListener('click',()=>{state.limit+=60;renderResults();});list.append(more);}}
 function focusEntity(e){const p=e._position;state.view.scale=Math.max(state.view.fitScale*4,6);state.view.x=state.width/2-p.tileX*state.view.scale;state.view.y=state.height/2-(state.map.height-p.tileY)*state.view.scale;choosePoint(p,e);renderResults();if(matchMedia('(max-width:700px)').matches)setInspector(false);}
-function choosePoint(p,e=null){state.point={...p,entity:e};$('point-section').hidden=false;$('point-kind').textContent=e?`${e._category} · ${originLabel(e)}`:'地形与坐标';$('point-label').textContent=e?e._label:terrainAt(p)?.label||'自选位置';$('point-source').textContent=e?`${originLabel(e)} · ${time(originTime(e))}${observation(e)!=='current-scan'?'，不代表当前仍存在或存活。':'，来自客户端本次已加载的数据。'}`:'';const shield=e?._shield,ps=$('point-shield');if(ps){ps.hidden=!shield;ps.textContent=shield?`元素盾：${shield.label}（${shield.badge}）`:'未记录元素盾';} $('point-coordinates').textContent=`X ${coord(p.x)}　Z ${coord(p.z)}`;$('coordinate-readout').textContent=`X ${coord(p.x)}　Z ${coord(p.z)}`;$('copy-coordinate').disabled=false;scheduleRender();}
+function choosePoint(p,e=null){state.point={...p,entity:e};$('point-section').hidden=false;$('rename-point-entity').hidden=!e;$('point-kind').textContent=e?`${e._category}${isSpawn(e)?'':' · '+sourceLabel(e)}`:'地形与坐标';$('point-label').textContent=e?e._label:terrainAt(p)?.label||'自选位置';$('point-source').textContent=e?`${sourceLabel(e)}${isSpawn(e)?' · 刷新点':''} · ${time(originTime(e))}${observation(e)==='current-scan'?'，来自客户端本次已加载的数据。':'，来自全局缓存，不代表当前仍存在或存活。'}`:'';const shield=e?._shield,ps=$('point-shield');if(ps){ps.hidden=!shield;ps.textContent=shield?`元素盾：${shield.label}（${shield.badge}）`:'未记录元素盾';} $('point-coordinates').textContent=`X ${coord(p.x)}　Z ${coord(p.z)}`;$('coordinate-readout').textContent=`X ${coord(p.x)}　Z ${coord(p.z)}`;$('copy-coordinate').disabled=false;scheduleRender();}
 function renderMapInformation(){if(!state.map)return;const m=state.map,s=m.source||{},layer=layerLabel(layerKind(state.layer||m));$('map-title').textContent=state.archive?.name||'本地存档';$('map-subtitle').textContent=`${layer} · ${time(m.capturedAt)} 保存 · 可离线查看`;$('map-dimensions').textContent=`${num(m.width)} × ${num(m.height)} 格`;$('map-caption-text').textContent=`${layer} · 本地快照 · 已选 ${num(state.selected.size)} 类物件`;const box=$('map-information');box.replaceChildren();for(const[k,v]of[['存档',state.archive?.name||'本地存档'],['世界类型',worldTypeLabel(s)],['难度',settingDifficultyLabel(s)],['图层',layer],['游戏版本',s.gameVersion||'未记录'],['地图尺寸',`${m.width} × ${m.height} 格`],['物件数据',`${num(m.entities.length)} 项`],['存档标识',s.roomId||'未记录'],['世界标识',s.complexMapId||'未记录'],['地形采集',time(m.capturedAt)],['物件采集',time(m.entityScope?.capturedAt||m.capturedAt)],['采集方式',s.type==='runtime-snapshot'?'游戏内存只读采集':'导入的本地快照'],['采集设备',s.deviceName||s.deviceId||'本地快照'],['本机名称',state.archive?.name||'本地存档'],['游戏内名称',state.archive?.gameName||'未记录'],['此存档图层',`${state.archive?.layers?.length||0} 层 · ${num(state.archive?.entityCount||0)} 个物件`],['最近采集',time(state.archive?.capturedAt||m.capturedAt)],['导出格式','JSON 包 · 含存档信息的 PNG']]){const row=node('div');row.append(node('dt','',k),node('dd','',v));box.append(row);}}
 
 function assetUrl(value){return typeof value==='string'&&value.startsWith('/game-assets/')&&!value.includes('..')?value:null;}
@@ -171,7 +262,7 @@ function draw(){const ctx=context;ctx.setTransform(state.dpr,0,0,state.dpr,0,0);
 function zoom(factor,x=state.width/2,y=state.height/2){if(!state.map)return;renderer.settle();const v=state.view,next=Math.max(v.fitScale*.45,Math.min(60,v.scale*factor)),ratio=next/v.scale;v.x=x-(x-v.x)*ratio;v.y=y-(y-v.y)*ratio;v.scale=next;scheduleRender();}
 function pick(x,y){return renderer.pick(x,y,{...state.view,width:state.width,height:state.height});}
 function pointerPosition(event){const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top};}
-function updateHover(event){if(!state.map)return;const p=pointerPosition(event),world=unproject(p.x,p.y),e=pick(p.x,p.y);$('coordinate-readout').textContent=`X ${coord(world.x)}　Z ${coord(world.z)}`;const tooltip=$('hover-tooltip');if(!e){tooltip.hidden=true;return;}const title=node('strong','',e._label);const sb=shieldBadge(e);if(sb)title.append(sb);tooltip.replaceChildren(title,node('div','',`${originLabel(e)} · X ${coord(e._position.x)}　Z ${coord(e._position.z)}`));tooltip.style.left=`${Math.min(state.width-220,Math.max(8,p.x+18))}px`;tooltip.style.top=`${Math.max(8,p.y-65)}px`;tooltip.hidden=false;}
+function updateHover(event){if(!state.map)return;const p=pointerPosition(event),world=unproject(p.x,p.y),e=pick(p.x,p.y);$('coordinate-readout').textContent=`X ${coord(world.x)}　Z ${coord(world.z)}`;const tooltip=$('hover-tooltip');if(!e){tooltip.hidden=true;return;}const title=node('strong','',e._label);const sb=shieldBadge(e);if(sb)title.append(sb);tooltip.replaceChildren(title,node('div','',`${isSpawn(e)?'刷新点 · ':''}${sourceLabel(e)} · X ${coord(e._position.x)}　Z ${coord(e._position.z)}`));tooltip.style.left=`${Math.min(state.width-220,Math.max(8,p.x+18))}px`;tooltip.style.top=`${Math.max(8,p.y-65)}px`;tooltip.hidden=false;}
 async function copyPoint(){if(!state.point)return;try{await navigator.clipboard.writeText(`X ${coord(state.point.x)}, Z ${coord(state.point.z)}`);toast('坐标已复制');}catch{toast('复制失败，可在所选位置中查看坐标');}}
 function openLibrary(open){$('library-panel').classList.toggle('open',open);if(open)$('inspector').classList.remove('open');syncBackdrop();}
 function setInspector(open){$('inspector').classList.toggle('open',open);$('inspector-toggle').setAttribute('aria-expanded',String(open));if(open)$('library-panel').classList.remove('open');syncBackdrop();}
@@ -209,7 +300,7 @@ async function exportMap(archive=state.archive){
     let bundle;try{bundle=await bundleResponse.json();}catch{throw Error('无法读取存档 JSON，PNG 未导出。');}
     if(!bundleResponse.ok||!bundle||bundle.format!=='fullmapvision-archive'||!Array.isArray(bundle.maps)||!bundle.maps.length)throw Error(bundle?.message||'无法读取存档 JSON，PNG 未导出。');
     const scene=renderer.getScene(),entities=[...visibleEntities()],types=state.types.filter(t=>state.selected.has(t.key)).map(t=>({key:t.key,label:t.label,category:t.category,iconName:t.iconName,prefabs:[...t.prefabs]}));
-    const snapshot={map:state.map,archiveName:state.archive.name,layerName:layerLabel(layerKind(state.layer||state.map)),selectedTypes:types,visibleEntities:entities,sourceLabel:state.source==='current-scan'?'本次实采':state.source==='cached-layout'?'缓存位置':'全部来源',infoLines:exportInfoLines(),capturedAt:state.map.entityScope?.capturedAt||state.map.capturedAt,layers:{...state.layers}};
+    const snapshot={map:state.map,archiveName:state.archive.name,layerName:layerLabel(layerKind(state.layer||state.map)),selectedTypes:types,visibleEntities:entities,sourceLabel:sourceLabelFor(state.source),infoLines:exportInfoLines(),capturedAt:state.map.entityScope?.capturedAt||state.map.capturedAt,layers:{...state.layers}};
     await waitForImages([...scene.grounds.values()].map(g=>g.textureUrl).concat(entities.map(e=>iconUrl(e._descriptor.iconName||e.prefab))));
     const result=await window.MapPngExport.create(snapshot,{metadataJson:JSON.stringify(bundle),iconFor:key=>imageFor(iconUrl(key)),renderMap:(ctx,rect,data)=>{ctx.save();ctx.translate(rect.x,rect.y);ctx.fillStyle='#19332c';ctx.fillRect(0,0,rect.width,rect.height);renderer.render(ctx,{x:0,y:0,width:rect.width,height:rect.height,scale:rect.scale},{scene,layers:data.layers,entities:data.visibleEntities,exporting:true});ctx.restore();}});
     window.MapPngExport.download(result);toast('已导出带当前图例和存档 JSON 的完整地图 PNG');state.menu=null;renderArchives();
@@ -315,7 +406,7 @@ async function exportMap(archive=state.archive){
     read: { eyebrow: '扫描 · 导入', title: '把当前世界放进工作台', art: helpArtRead(), copy: '<p>在游戏里进入目标世界并等它加载完，回到电脑版点右上角的 <strong>扫描并显示</strong>。</p><ul><li>扫描需要 MuMu 已开启 Root；也可以点左侧「导入存档」选择 JSON / PNG。</li><li>扫描时不要退出游戏或切换世界。</li></ul>' },
     order: { eyebrow: '本地存档 · 编辑', title: '像歌单一样整理存档', art: helpArtOrder(), copy: '<p>点左侧「编辑」后，拖动每条存档左侧的 <strong>⋮⋮</strong> 手柄就能调整顺序。</p><ul><li>顺序保存在本机，也支持用方向键移动。</li><li>存档「⋯」菜单可重命名、导出 JSON/PNG 或删除本地副本。</li></ul>' },
     map: { eyebrow: '地图操作', title: '移动、缩放与点选', art: helpArtMap(), copy: '<p>在地图上按住鼠标左键拖动，滚轮缩放；地图右下角的 <strong>＋ / − / ⛶</strong> 也能缩放和回到全图。</p><ul><li>鼠标悬停看名称，点击标记或空地查看坐标。</li><li>上方页签切换主世界 / 地下；右侧「存档信息、地图显示与说明」查看详情。</li></ul>' },
-    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在右侧搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「来源」区分本次实采与缓存位置；下方结果可点击定位。</li></ul>' },
+    filter: { eyebrow: '筛选 · 类型搜索', title: '只显示你关心的物件', art: helpArtFilter(), copy: '<p>在右侧搜索框输入名称，例如「樱花树」。<strong>搜索只查找类型，不会隐藏地图上已选的其他标记</strong>；可以直接继续勾选，搜索词留着也没关系。</p><ul><li>勾选复选框显示该类型；类目标签可整类开关。</li><li>「已加载场景」仅覆盖角色附近当前已加载的对象；「全局缓存」含远处物件、刷新点与预置位置，不代表当前存在或存活。</li><li>点类型右侧「命名」（多内部变体请在详情里命名）或物件详情里的「自定义名称」可为任意物件改名；名称只保存在本机，清空并保存即恢复默认。</li><li>来源按钮显示各自记录数；下方结果可点击定位。</li></ul>' },
     export: { eyebrow: '图层 · 导出', title: '导出一张带信息的地图 PNG', art: helpArtExport(), copy: '<p>点右上角「导出 PNG」导出当前图层的完整地图。</p><ul><li>PNG 带存档信息、元素盾、中文图例，并内嵌完整存档 JSON，可再次导入。</li><li>右侧「存档信息、地图显示与说明」可开关地形纹理、物件名称、地形名、道路和网格。</li></ul>' },
   };
   let helpTipTrigger=null;
@@ -385,7 +476,9 @@ $('entity-search').addEventListener('input',e=>{state.query=e.target.value.trim(
 $('default-types').addEventListener('click',()=>resetSelection('default'));$('select-all-types').addEventListener('click',()=>resetSelection('all'));$('clear-all-types').addEventListener('click',()=>resetSelection('none'));
 $('library-toggle').addEventListener('click',()=>openLibrary(!$('library-panel').classList.contains('open')));$('library-close').addEventListener('click',()=>openLibrary(false));$('inspector-toggle').addEventListener('click',()=>setInspector(!$('inspector').classList.contains('open')));$('inspector-close').addEventListener('click',()=>setInspector(false));$('sidebar-backdrop').addEventListener('click',()=>{openLibrary(false);setInspector(false);});
 $('archive-form').addEventListener('submit',submitDialog);for(const id of ['dialog-cancel','dialog-close'])$(id).addEventListener('click',()=>$('archive-dialog').close());
+$('entity-name-form').addEventListener('submit',submitEntityName);for(const id of ['entity-name-cancel','entity-name-close'])$(id).addEventListener('click',()=>$('entity-name-dialog').close());
 $('retry-map').addEventListener('click',()=>state.layer&&openLayer(state.layer));$('point-close').addEventListener('click',()=>{state.point=null;$('point-section').hidden=true;$('copy-coordinate').disabled=true;scheduleRender();});$('copy-point').addEventListener('click',copyPoint);$('copy-coordinate').addEventListener('click',copyPoint);
+$('rename-point-entity').addEventListener('click',()=>{const e=state.point?.entity;if(e)openEntityNameDialog(keyFor(e));});
 $('zoom-in').addEventListener('click',()=>zoom(1.4));$('zoom-out').addEventListener('click',()=>zoom(1/1.4));$('fit-map').addEventListener('click',fitMap);
 for(const key of Object.keys(state.layers))$('layer-'+key).addEventListener('change',e=>{state.layers[key]=e.target.checked;if(key==='textures'){state.overview=null;state.chunks.clear();}scheduleRender();});
 canvas.addEventListener('wheel',event=>{if(!state.map)return;event.preventDefault();const p=pointerPosition(event);zoom(Math.exp(-event.deltaY*.0015),p.x,p.y);},{passive:false});
@@ -393,7 +486,7 @@ canvas.addEventListener('pointerdown',event=>{if(!state.map||event.button!==0)re
 canvas.addEventListener('pointermove',event=>{const p=pointerPosition(event),d=state.drag;if(d&&d.pointer===event.pointerId){if(Math.hypot(p.x-d.x,p.y-d.y)>4)d.moved=true;if(d.moved){state.view.x+=p.x-d.lastX;state.view.y+=p.y-d.lastY;scheduleRender();}d.lastX=p.x;d.lastY=p.y;}else updateHover(event);});
 canvas.addEventListener('pointerup',event=>{const d=state.drag;if(!d||d.pointer!==event.pointerId)return;state.drag=null;renderer.interaction(false);if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);if(!d.moved){const p=pointerPosition(event),e=pick(p.x,p.y);choosePoint(e?e._position:unproject(p.x,p.y),e);renderResults();}});
 canvas.addEventListener('pointercancel',()=>{state.drag=null;renderer.interaction(false);});canvas.addEventListener('pointerleave',()=>$('hover-tooltip').hidden=true);
-document.addEventListener('keydown',event=>{if(/INPUT|TEXTAREA|SELECT/.test(event.target.tagName)||$('readme-dialog').open||$('archive-dialog').open||$('help-dialog').open)return;if(event.key==='Escape'){openLibrary(false);setInspector(false);}else if(event.key==='/'){event.preventDefault();openLibrary(true);$('archive-search').focus();}else if(event.key==='+'||event.key==='='){event.preventDefault();zoom(1.4);}else if(event.key==='-')zoom(1/1.4);else if(event.key.toLowerCase()==='f')fitMap();});
+document.addEventListener('keydown',event=>{if(/INPUT|TEXTAREA|SELECT/.test(event.target.tagName)||$('readme-dialog').open||$('archive-dialog').open||$('entity-name-dialog').open||$('help-dialog').open)return;if(event.key==='Escape'){openLibrary(false);setInspector(false);}else if(event.key==='/'){event.preventDefault();openLibrary(true);$('archive-search').focus();}else if(event.key==='+'||event.key==='='){event.preventDefault();zoom(1.4);}else if(event.key==='-')zoom(1/1.4);else if(event.key.toLowerCase()==='f')fitMap();});
 new ResizeObserver(resize).observe(stage);resize();renderLayerTabs();
 for(const id of ['open-readme','open-readme-footer'])$(id).addEventListener('click',()=>$('readme-dialog').showModal());
 $('readme-close').addEventListener('click',()=>$('readme-dialog').close());

@@ -1,6 +1,7 @@
 'use strict';
-// External, read-only access to one verified game process using the guest root shell.
-// Never creates guest files, changes permissions, enables root, or attaches a debugger.
+// External, read-only access to one verified game process. Uses the emulator's
+// already-authorized root (direct adbd root or existing guest su); never creates
+// guest files, changes game files, or attaches a debugger.
 const {execFile,spawn}=require('node:child_process');
 const readline=require('node:readline');
 const {promisify}=require('node:util');
@@ -41,27 +42,67 @@ function ensureRange(maps,start,length) {
   }
   throw Object.assign(Error('Requested range is not fully inside readable game mappings'),{code:'MEMORY_RANGE_UNMAPPED'});
 }
+
+// Some emulators expose root through `adb root` without a working su binary,
+// while others (including MuMu 12) restart adbd as root. Prefer an already-root
+// adb shell, otherwise try adb root once and wait for adbd to reconnect; keep
+// `su -c` as the compatibility fallback.
+async function detectRootArgs({adbPath,serial,timeoutMs=15000,run=runFile,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}) {
+  const uid=async()=>{
+    try{
+      const {stdout}=await run(adbPath,['-s',serial,'shell','id','-u'],{windowsHide:true,timeout:timeoutMs,encoding:'utf8',maxBuffer:65536});
+      const raw=String(stdout??'').trim();
+      if(!/^\d+$/.test(raw))return null;
+      const value=Number(raw);
+      return Number.isInteger(value)?value:null;
+    }catch{return null;}
+  };
+  if(await uid()===0)return {args:[],mode:'direct'};
+  let restarting=false;
+  try{
+    const {stdout='',stderr=''}=await run(adbPath,['-s',serial,'root'],{windowsHide:true,timeout:timeoutMs,encoding:'utf8',maxBuffer:65536});
+    const text=String(stdout)+'\n'+String(stderr);
+    if(/restarting|already running as root/i.test(text))restarting=true;
+    else if(/cannot run as root|production builds|not allowed|permission denied/i.test(text))restarting=false;
+    else restarting=true;
+  }catch{restarting=false;}
+  if(restarting){
+    for(let attempt=0;attempt<10;attempt++){
+      await pause(250);
+      if(await uid()===0)return {args:[],mode:'adb-root'};
+    }
+  }
+  return {args:['su','-c'],mode:'su'};
+}
+
+// LDPlayer 14 can ship a broken standalone `dd`. Probe Toybox with a single
+// synthetic byte once; preserve `dd` on older images (and if the probe fails).
+async function resolvePageDd(command) {
+  try{
+    const bytes=await command('/system/bin/toybox dd if=/dev/zero bs=1 count=1 status=none',1024);
+    return Buffer.isBuffer(bytes)&&bytes.length===1&&bytes[0]===0?'/system/bin/toybox dd':'dd';
+  }catch{return 'dd';}
+}
+
 function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
   if(typeof adbPath!=='string'||!adbPath)throw Error('adbPath is required');
   if(typeof serial!=='string'||!serial||/[\r\n\0]/.test(serial))throw Error('Invalid ADB serial');
   pid=Number(pid);
   if(!Number.isInteger(pid)||pid<=0||pid>2147483647)throw Error('Invalid game PID');
-  let cachedMaps=null,identityAt=0,rootArgs=null;
+  let cachedMaps=null,identityAt=0;
+  let rootArgs=null,rootArgsPromise=null,pageDdPromise=null;
   async function ensureRootArgs() {
     if(rootArgs)return rootArgs;
-    const uid=async()=>{try{return Number((await runFile(adbPath,['-s',serial,'shell','id','-u'],{encoding:'utf8',windowsHide:true,timeout:timeoutMs})).stdout.trim());}catch{return null;}};
-    if(await uid()===0)return rootArgs=[];
-    // Some MuMu builds expose root through `adb root` without installing a su binary.
-    try{await runFile(adbPath,['-s',serial,'root'],{windowsHide:true,timeout:timeoutMs});if(await uid()===0)return rootArgs=[];}catch{}
-    return rootArgs=['su','-c'];
+    if(rootArgsPromise)return rootArgsPromise;
+    rootArgsPromise=detectRootArgs({adbPath,serial,timeoutMs}).then(result=>{
+      rootArgs=result.args;
+      return rootArgs;
+    }).finally(()=>{rootArgsPromise=null;});
+    return rootArgsPromise;
   }
-  let pageReader;
-  async function pageCommand() {
-    // Some LDPlayer 14 builds ship a broken standalone dd. Never use device
-    // output as a command. Cache the capability check per reader.
-    pageReader ??= command('/system/bin/toybox dd if=/dev/zero bs=1 count=1 status=none', 1024)
-      .then(bytes=>bytes.length===1 && bytes[0]===0 ? '/system/bin/toybox dd' : 'dd', ()=>'dd');
-    return pageReader;
+  async function pageDd() {
+    if(!pageDdPromise)pageDdPromise=resolvePageDd(text=>command(text,1024));
+    return pageDdPromise;
   }
   function createShellChannel() {
     let shell=null,shellStarting=null,shellSequence=0,pending=0;
@@ -196,7 +237,7 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
     try{ensureRange(cachedMaps,start,length);}catch(error){await maps();ensureRange(cachedMaps,start,length);}
     const pageStart=start/PAGE,within=Number(start%PAGE),pages=Math.ceil((within+length)/Number(PAGE));
     const expected=pages*Number(PAGE);
-    const script=`${await pageCommand()} if=/proc/${pid}/mem bs=4096 skip=${pageStart} count=${pages} status=none`;
+    const script=`${await pageDd()} if=/proc/${pid}/mem bs=4096 skip=${pageStart} count=${pages} status=none`;
     let bytes;
     try{bytes=await shellRead(script,expected,timeoutMs);}
     catch{bytes=await command(script,expected+65536);}
@@ -217,7 +258,7 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
       const spans=[];
       for(const next of requests){const previous=spans.at(-1);if(previous&&next.lo<=previous.hi&&next.hi-previous.lo<=BigInt(MAX_READ+8192)){if(next.hi>previous.hi)previous.hi=next.hi;}else spans.push({...next});}
       let expected=0;for(const span of spans){span.offset=expected;expected+=Number(span.hi-span.lo);}
-      const dd=await pageCommand();
+      const dd=await pageDd();
       const script='set -e\n'+spans.map(r=>`${dd} if=/proc/${pid}/mem bs=4096 skip=${r.lo/PAGE} count=${(r.hi-r.lo)/PAGE} status=none`).join('\n');
       if(script.length>MAX_SCRIPT_CHARS&&batch.length>1){
         const mid=batch.length>>1;
@@ -235,4 +276,4 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
   }
   return {pid,serial,maps,read,readMany,execText:shellText,command,maxReadBytes:MAX_READ,close:closeShells};
 }
-module.exports={createReader,parseMaps,ensureRange,address};
+module.exports={createReader,parseMaps,ensureRange,address,detectRootArgs,resolvePageDd};
