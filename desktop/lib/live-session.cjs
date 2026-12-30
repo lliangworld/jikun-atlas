@@ -27,9 +27,9 @@ async function createSession({adbPath,serial}) {
   const base=BigInt(candidates[0].startHex);
   const ptr=async a=>(await reader.read(a,8)).readBigUInt64LE();
   let statics=0n,lastError=null;
-  // 0x7412228 / 0x71f9768 are GameApp object slots in the 2026-12-18 resource 0.0.1.472 layout.
-  // 0x7415240 / 0x6f2cc90 (0.0.1.471) and 0x7411ba8 / 0x7412ad8 (older) remain as fallbacks.
-  for(const rva of [0x7412228n,0x71f9768n,0x7415240n,0x6f2cc90n,0x7411ba8n,0x7412ad8n]){
+  // 0x7421248 / 0x6f38c90 are GameApp object slots in the 2026-12-29 resource 0.0.1.483 layout.
+  // 0x7412228 / 0x71f9768 (0.0.1.472), 0x7415240 / 0x6f2cc90 (0.0.1.471) and 0x7411ba8 / 0x7412ad8 (older) remain as fallbacks.
+  for(const rva of [0x7421248n,0x6f38c90n,0x7412228n,0x71f9768n,0x7415240n,0x6f2cc90n,0x7411ba8n,0x7412ad8n]){
     try{
       const got=await ptr(base+rva);if(!got){lastError=waiting('等待游戏初始化');continue;}
       const klass=await ptr(got);if(!klass){lastError=waiting('等待游戏初始化');continue;}
@@ -79,14 +79,14 @@ printf '%s ' "$app" "$data" "$level" "$info" "$bounds" "$count" "$width" "$heigh
       try{const fast=await reader.execText(script,60000);output=fast.stdout.toString();const marker=output.match(/PROBE_EXIT=(\d+)/);exitCode=marker?Number(marker[1]):fast.exitCode;}catch{output=null;}
     }
     if(output===null||(exitCode!==0&&exitCode!==42&&exitCode!==43)){
-      let result;try{result=await invoke(['exec-out','su','-c',script],65536);}catch(error){if(error.code===43)throw waiting('游戏进程已退出','GAME_NOT_RUNNING');if(error.code===42)throw waiting('等待地图加载完成');throw Object.assign(Error('只读探测失败，请确认设备仍已开启 Root：'+(error.stderr?.toString().trim()||error.message)),{code:'PROBE_FAILED'});}
-      output=result.stdout.toString();const marker=output.match(/PROBE_EXIT=(\d+)/);exitCode=marker?Number(marker[1]):0;
+      let result;try{result=await reader.command(script,65536);}catch(error){if(error.code===43)throw waiting('游戏进程已退出','GAME_NOT_RUNNING');if(error.code===42)throw waiting('等待地图加载完成');throw Object.assign(Error('只读探测失败，请确认设备仍已开启 Root：'+(error.stderr?.toString().trim()||error.message)),{code:'PROBE_FAILED'});}
+      output=result.toString();const marker=output.match(/PROBE_EXIT=(\d+)/);exitCode=marker?Number(marker[1]):0;
     }
     if(exitCode===43)throw waiting('等待游戏启动','GAME_NOT_RUNNING');
     if(exitCode===42)throw waiting('等待地图加载完成');
     if(exitCode!==0)throw Object.assign(waiting('只读探测失败（退出码 '+exitCode+'）','PROBE_FAILED'),{probeOutput:output.slice(0,600)});
     const values=output.replace(/PROBE_EXIT=\d+/,'').trim().split(/\s+/);
-    if(values.length!==18||values.some(v=>!/^\d+$/.test(v)))throw Object.assign(waiting('地图指针尚未稳定'),{probeOutput:result.stdout.toString().slice(0,600)});
+    if(values.length!==18||values.some(v=>!/^\d+$/.test(v)))throw Object.assign(waiting('地图指针尚未稳定'),{probeOutput:output.slice(0,600)});
     const [app,data,level,info,bounds,count,width,height,world,room,complex,levelType,worldMapId,isCave,personalSandboxId,master,curPlayModel,difficulty]=values.map(BigInt);
     const archiveKey=curPlayModel===1n&&personalSandboxId>0n&&master>0n?crypto.createHash('sha256').update(serial+':'+master+':'+personalSandboxId).digest('hex').slice(0,24):null;
     return {app,data,level,info,bounds,room,complex,world,count:Number(count),width:Number(width),height:Number(height),levelType:Number(levelType),worldMapId:Number(worldMapId),inDSTCave:isCave===1n,personalSandboxId:Number(personalSandboxId),archiveKey,curPlayModel:Number(curPlayModel),difficulty:Number(difficulty),pid,worldKey:crypto.createHash('sha256').update(serial+':'+pid+':'+level+':'+info+':'+world+':'+room+':'+complex+':'+isCave).digest('hex').slice(0,24)};

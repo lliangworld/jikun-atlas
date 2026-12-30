@@ -46,7 +46,15 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
   if(typeof serial!=='string'||!serial||/[\r\n\0]/.test(serial))throw Error('Invalid ADB serial');
   pid=Number(pid);
   if(!Number.isInteger(pid)||pid<=0||pid>2147483647)throw Error('Invalid game PID');
-  let cachedMaps=null,identityAt=0;
+  let cachedMaps=null,identityAt=0,rootArgs=null;
+  async function ensureRootArgs() {
+    if(rootArgs)return rootArgs;
+    const uid=async()=>{try{return Number((await runFile(adbPath,['-s',serial,'shell','id','-u'],{encoding:'utf8',windowsHide:true,timeout:timeoutMs})).stdout.trim());}catch{return null;}};
+    if(await uid()===0)return rootArgs=[];
+    // Some MuMu builds expose root through `adb root` without installing a su binary.
+    try{await runFile(adbPath,['-s',serial,'root'],{windowsHide:true,timeout:timeoutMs});if(await uid()===0)return rootArgs=[];}catch{}
+    return rootArgs=['su','-c'];
+  }
   function createShellChannel() {
     let shell=null,shellStarting=null,shellSequence=0,pending=0;
     function failShellSession(session,error) {
@@ -96,7 +104,8 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
       if(shell&&!shell.closed)return shell;
       if(shellStarting)return shellStarting;
       const starting=(async()=>{
-        const child=spawn(adbPath,['-s',serial,'shell','su -c sh'],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+        const args=await ensureRootArgs();
+        const child=spawn(adbPath,['-s',serial,'shell',args.length?'su -c sh':'sh'],{windowsHide:true,stdio:['pipe','pipe','pipe']});
         const session={child,closed:false,lines:[],waiters:[],jobs:[],stderr:'',reader:null,idleTimer:null};
         child.stderr.on('data',chunk=>{session.stderr=(session.stderr+chunk.toString()).slice(-4096);});
         session.reader=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
@@ -153,14 +162,15 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
   async function command(text,maxBuffer=1024*1024) {
     // adb passes this single command argument through its own shell transport.
     // Every command below is constructed only from validated numeric values.
-    const {stdout}=await runFile(adbPath,['-s',serial,'exec-out','su','-c',text],{encoding:'buffer',windowsHide:true,timeout:timeoutMs,maxBuffer});
+    const args=await ensureRootArgs();
+    const {stdout}=await runFile(adbPath,['-s',serial,'exec-out',...args,text],{encoding:'buffer',windowsHide:true,timeout:timeoutMs,maxBuffer});
     return stdout;
   }
   async function verifyIdentity(force=false) {
     if(!force&&Date.now()-identityAt<1000)return;
     const buffer=await command(`cat /proc/${pid}/cmdline`,65536);
     const actual=buffer.toString('utf8').split('\0')[0];
-    if(actual!==PACKAGE)throw Object.assign(Error('PID is not the target game process'),{code:'GAME_PROCESS_MISMATCH'});
+    if(actual!==PACKAGE)throw Object.assign(Error('无法以 Root 读取游戏进程身份，请确认模拟器已开启 Root 并授权 ADB（实际读到：'+actual.trim().slice(0,80)+'）'),{code:'ROOT_REQUIRED'});
     identityAt=Date.now();
   }
   async function maps() {
@@ -214,6 +224,6 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
     }
     return readBatch(records);
   }
-  return {pid,serial,maps,read,readMany,execText:shellText,maxReadBytes:MAX_READ,close:closeShells};
+  return {pid,serial,maps,read,readMany,execText:shellText,command,maxReadBytes:MAX_READ,close:closeShells};
 }
 module.exports={createReader,parseMaps,ensureRange,address};
