@@ -7,7 +7,7 @@ const {createReader}=require('./live-memory.cjs');
 const run=promisify(execFile);
 // The current build exposes two libil2cpp.so mappings; capture only the 109.9 MB
 // data segment. Keep this in sync with mobile/config.json's expectedSegmentSize.
-const expectedSegmentSize=109928448;
+const expectedSegmentSize=109989888;
 const waiting=(message,code='WORLD_NOT_READY')=>Object.assign(Error(message),{code});
 async function createSession({adbPath,serial}) {
   const invoke=async(args,maxBuffer=1024*1024)=>run(adbPath,['-s',serial,...args],{encoding:'buffer',windowsHide:true,timeout:10000,maxBuffer});

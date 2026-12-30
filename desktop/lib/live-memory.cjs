@@ -1,5 +1,5 @@
 'use strict';
-// External, read-only access to one verified game process using existing guest su.
+// External, read-only access to one verified game process using the guest root shell.
 // Never creates guest files, changes permissions, enables root, or attaches a debugger.
 const {execFile,spawn}=require('node:child_process');
 const readline=require('node:readline');

@@ -12,7 +12,7 @@ final class CaptureProfile {
     static final String KEY_LIBRARY = "library_name";
     static final long DEFAULT_GAME_APP_RVA = 0x7421248L;
     static final long DEFAULT_PREFAB_RVA = 0x73b2108L;
-    static final long DEFAULT_EXPECTED_SEGMENT = 109928448L;
+    static final long DEFAULT_EXPECTED_SEGMENT = 109989888L;
     static final String DEFAULT_LIBRARY = "libil2cpp.so";
 
     final String name;

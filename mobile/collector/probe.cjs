@@ -46,7 +46,7 @@ function createMobileSession({ reader, profile, serial = 'mobile-local', pid } =
 
   async function findStatics(base) {
     const rvas = [profile.gameAppRva];
-    for (const known of [0x7411ba8n, 0x7412ad8n]) if (!rvas.includes(known)) rvas.push(known);
+    for (const known of [0x7421248n, 0x7412228n, 0x71f9768n, 0x7415240n, 0x6f2cc90n, 0x7411ba8n, 0x7412ad8n]) if (!rvas.includes(known)) rvas.push(known);
     let firstError = null;
     for (const rva of rvas) {
       try {
