@@ -62,6 +62,22 @@ async function registryInstalls() {
   return results;
 }
 
+async function processInstalls() {
+  if (process.platform !== 'win32') return [];
+  // MuMu can be installed in a custom directory; the running launcher gives its real root.
+  const script = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process -Filter \"Name like 'MuMu%'\" | Where-Object {$_.ExecutablePath} | Select-Object -ExpandProperty ExecutablePath) | ConvertTo-Json -Compress";
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const { stdout } = await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
+  const parsed = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]');
+  const results = [];
+  for (const executable of Array.isArray(parsed) ? parsed : [parsed]) {
+    if (typeof executable !== 'string' || !executable) continue;
+    const directory = path.dirname(executable);
+    if (/^nx_main$/i.test(path.basename(directory))) results.push(path.dirname(directory));
+  }
+  return results;
+}
+
 function defaultInstalls() {
   if (process.platform !== 'win32') return [];
   const results = [];
@@ -215,7 +231,11 @@ async function discoverDevices(options = {}) {
   let installs = [...(options.installPaths || []), ...(options.mumuPaths || [])];
   if (options.registry !== false) {
     try { installs.push(...await registryInstalls()); }
-    catch { diagnostics.push(diagnostic('REGISTRY_UNAVAILABLE', '未能读取 MuMu 安装注册表，继续检查默认目录。')); }
+    catch { diagnostics.push(diagnostic('REGISTRY_UNAVAILABLE', '未能读取 MuMu 安装注册表，继续检查其他位置。')); }
+  }
+  if (options.processes !== false) {
+    try { installs.push(...await processInstalls()); }
+    catch { diagnostics.push(diagnostic('PROCESS_UNAVAILABLE', '未能从运行中的 MuMu 进程定位安装目录，继续检查默认目录。')); }
   }
   if (options.includeDefaults !== false) installs.push(...defaultInstalls());
   const unique = [...new Map(installs.filter(x => typeof x === 'string' && x).map(x => [path.resolve(x).toLowerCase(), path.resolve(x)])).values()];
