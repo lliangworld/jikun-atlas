@@ -55,6 +55,14 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
     try{await runFile(adbPath,['-s',serial,'root'],{windowsHide:true,timeout:timeoutMs});if(await uid()===0)return rootArgs=[];}catch{}
     return rootArgs=['su','-c'];
   }
+  let pageReader;
+  async function pageCommand() {
+    // Some LDPlayer 14 builds ship a broken standalone dd. Never use device
+    // output as a command. Cache the capability check per reader.
+    pageReader ??= command('/system/bin/toybox dd if=/dev/zero bs=1 count=1 status=none', 1024)
+      .then(bytes=>bytes.length===1 && bytes[0]===0 ? '/system/bin/toybox dd' : 'dd', ()=>'dd');
+    return pageReader;
+  }
   function createShellChannel() {
     let shell=null,shellStarting=null,shellSequence=0,pending=0;
     function failShellSession(session,error) {
@@ -188,7 +196,7 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
     try{ensureRange(cachedMaps,start,length);}catch(error){await maps();ensureRange(cachedMaps,start,length);}
     const pageStart=start/PAGE,within=Number(start%PAGE),pages=Math.ceil((within+length)/Number(PAGE));
     const expected=pages*Number(PAGE);
-    const script=`dd if=/proc/${pid}/mem bs=4096 skip=${pageStart} count=${pages} status=none`;
+    const script=`${await pageCommand()} if=/proc/${pid}/mem bs=4096 skip=${pageStart} count=${pages} status=none`;
     let bytes;
     try{bytes=await shellRead(script,expected,timeoutMs);}
     catch{bytes=await command(script,expected+65536);}
@@ -209,7 +217,8 @@ function createReader({adbPath,serial,pid,timeoutMs=15000}={}) {
       const spans=[];
       for(const next of requests){const previous=spans.at(-1);if(previous&&next.lo<=previous.hi&&next.hi-previous.lo<=BigInt(MAX_READ+8192)){if(next.hi>previous.hi)previous.hi=next.hi;}else spans.push({...next});}
       let expected=0;for(const span of spans){span.offset=expected;expected+=Number(span.hi-span.lo);}
-      const script='set -e\n'+spans.map(r=>`dd if=/proc/${pid}/mem bs=4096 skip=${r.lo/PAGE} count=${(r.hi-r.lo)/PAGE} status=none`).join('\n');
+      const dd=await pageCommand();
+      const script='set -e\n'+spans.map(r=>`${dd} if=/proc/${pid}/mem bs=4096 skip=${r.lo/PAGE} count=${(r.hi-r.lo)/PAGE} status=none`).join('\n');
       if(script.length>MAX_SCRIPT_CHARS&&batch.length>1){
         const mid=batch.length>>1;
         return [...await readBatch(batch.slice(0,mid)),...await readBatch(batch.slice(mid))];

@@ -194,10 +194,34 @@ final class RootShell {
         }
     }
 
+    // LDPlayer 14's standalone dd can return "no such tool" on stdout.
+    // Test Toybox once with a synthetic byte, preserving dd on older images.
+    private static final class PageReader {
+        static final String DD = supportsToybox() ? "/system/bin/toybox dd" : "dd";
+
+        private static boolean supportsToybox() {
+            try {
+                Process p = new ProcessBuilder("/system/bin/toybox", "dd", "if=/dev/zero",
+                        "bs=1", "count=1", "status=none").redirectErrorStream(true).start();
+                try (InputStream in = p.getInputStream()) {
+                    return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0
+                            && in.read() == 0 && in.read() == -1;
+                } finally {
+                    p.destroy();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (IOException | SecurityException e) {
+                return false;
+            }
+        }
+    }
+
     private static String buildReadPagesScript(int pid, long[] pageStarts, long[] pageCounts) {
         StringBuilder command = new StringBuilder("set -e\n");
         for (int index = 0; index < pageStarts.length; index++) {
-            command.append("dd if=/proc/").append(pid).append("/mem bs=4096 skip=").append(pageStarts[index]).append(" count=").append(pageCounts[index]).append(" status=none\n");
+            command.append(PageReader.DD).append(" if=/proc/").append(pid).append("/mem bs=4096 skip=").append(pageStarts[index]).append(" count=").append(pageCounts[index]).append(" status=none\n");
         }
         return command.toString();
     }
@@ -334,7 +358,7 @@ final class RootShell {
             if (closed) throw new IOException("Root 会话已关闭");
             StringBuilder command = new StringBuilder("(\nset -e\n");
             for (int index = 0; index < pageStarts.length; index++) {
-                command.append("dd if=/proc/").append(pid).append("/mem bs=4096 skip=").append(pageStarts[index]).append(" count=").append(pageCounts[index]).append(" status=none\n");
+                command.append(PageReader.DD).append(" if=/proc/").append(pid).append("/mem bs=4096 skip=").append(pageStarts[index]).append(" count=").append(pageCounts[index]).append(" status=none\n");
             }
             command.append(") | base64\necho '").append(SESSION_END).append("'\n");
             send(command.toString());
